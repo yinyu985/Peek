@@ -89,6 +89,9 @@ struct AppBinding: Codable, Identifiable {
             ?? (bundle.object(forInfoDictionaryKey:"CFBundleName") as? String)
             ?? url.deletingPathExtension().lastPathComponent
     }
+    var runningApplication: NSRunningApplication? {
+        NSRunningApplication.runningApplications(withBundleIdentifier:bundleID).first { !$0.isTerminated }
+    }
     var resolvedURL: URL? {
         let saved = URL(fileURLWithPath:path)
         if FileManager.default.fileExists(atPath:path),Bundle(url:saved)?.bundleIdentifier == bundleID { return saved }
@@ -118,7 +121,24 @@ enum TopHideMode: String, Codable, CaseIterable {
         }
     }
 }
+enum AppLaunchTrigger: String, Codable, CaseIterable {
+    case shortcut, hover, disabled
+
+    var title: String {
+        switch self {
+        case .shortcut: return L("快捷键启动")
+        case .hover: return L("悬停启动")
+        case .disabled: return L("不触发")
+        }
+    }
+
+    func allows(_ source: String) -> Bool {
+        (self == .shortcut && source == "hotkey") || (self == .hover && source == "hover")
+    }
+}
+
 struct HoverSettings: Codable, Equatable {
+    var appLaunchTrigger: AppLaunchTrigger = .disabled
     var enabled = true
     var showDelay = 0.0
     var hideDelay = 0.0
@@ -137,9 +157,10 @@ struct HoverSettings: Codable, Equatable {
         self.revealWidth = Self.boundedRevealWidth(revealWidth)
         self.topEnabled = topEnabled; self.topHideMode = topHideMode; self.allowSpaceSwitch = allowSpaceSwitch
     }
-    private enum CodingKeys: String, CodingKey { case enabled, showDelay, hideDelay, showDuration, hideDuration, showSpeed, hideSpeed, revealWidth, topEnabled, topHideMode, allowSpaceSwitch, topCompressionEnabled, topMinimizeEnabled }
+    private enum CodingKeys: String, CodingKey { case appLaunchTrigger, enabled, showDelay, hideDelay, showDuration, hideDuration, showSpeed, hideSpeed, revealWidth, topEnabled, topHideMode, allowSpaceSwitch, topCompressionEnabled, topMinimizeEnabled }
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy:CodingKeys.self)
+        appLaunchTrigger = try values.decodeIfPresent(AppLaunchTrigger.self,forKey:.appLaunchTrigger) ?? .disabled
         enabled = try values.decodeIfPresent(Bool.self,forKey:.enabled) ?? true
         showDelay = max(0,min(5,try values.decodeIfPresent(Double.self,forKey:.showDelay) ?? 0))
         hideDelay = max(0,min(10,try values.decodeIfPresent(Double.self,forKey:.hideDelay) ?? 0))
@@ -159,6 +180,7 @@ struct HoverSettings: Codable, Equatable {
     }
     func encode(to encoder: Encoder) throws {
         var values = encoder.container(keyedBy:CodingKeys.self)
+        try values.encode(appLaunchTrigger,forKey:.appLaunchTrigger)
         try values.encode(enabled,forKey:.enabled)
         try values.encode(showDelay,forKey:.showDelay); try values.encode(hideDelay,forKey:.hideDelay)
         try values.encode(showDuration,forKey:.showDuration); try values.encode(hideDuration,forKey:.hideDuration)
@@ -229,9 +251,10 @@ final class BindingStore {
         try save(next); output("binding_configured",["binding":id.uuidString,"edge":next[index].selectedEdge.rawValue])
     }
     func configureHover(enabled: Bool? = nil, showDelay: Double? = nil, hideDelay: Double? = nil,
-                        showDuration: Double? = nil, hideDuration: Double? = nil, revealWidth: Double? = nil, topEnabled: Bool? = nil, topHideMode: TopHideMode? = nil, allowSpaceSwitch: Bool? = nil) throws {
+                        showDuration: Double? = nil, hideDuration: Double? = nil, revealWidth: Double? = nil, topEnabled: Bool? = nil, topHideMode: TopHideMode? = nil, allowSpaceSwitch: Bool? = nil, appLaunchTrigger: AppLaunchTrigger? = nil) throws {
         if let hoverError { throw PeekError.message(hoverError) }
         var next = hoverSettings
+        if let appLaunchTrigger { next.appLaunchTrigger = appLaunchTrigger }
         if let enabled { next.enabled = enabled }
         if let topEnabled { next.topEnabled = topEnabled }
         if let topHideMode { next.topHideMode = topHideMode }

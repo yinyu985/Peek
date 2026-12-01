@@ -394,6 +394,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private var numericControls: [NumericSetting:[NSControl]] = [:]
     private var numericLabels: [NumericSetting:[NSTextField]] = [:]
     private var switches: [String:NSSwitch] = [:]
+    private weak var launchButton: DropdownButton?
     private weak var modeButton: DropdownButton?
     private var pickerRows: [PickerRow] = []
     private var pickerIndex = 0
@@ -727,6 +728,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         rhythmRows.addArrangedSubview(settingsError)
         settingsError.widthAnchor.constraint(equalTo:rhythmRows.widthAnchor).isActive = true
     }
+    @discardableResult private func addGeneralPickerRow(_ title: String,button: DropdownButton,width: CGFloat) -> NSStackView {
+        let caption = label(title,13); caption.textColor = Ink.mid
+        let row = NSStackView(views:[caption,NSView(),button]); row.orientation = .horizontal; row.alignment = .centerY
+        row.edgeInsets = NSEdgeInsets(top:0,left:0,bottom:0,right:24)
+        generalRows.addArrangedSubview(row)
+        NSLayoutConstraint.activate([
+            row.widthAnchor.constraint(equalTo:generalRows.widthAnchor),row.heightAnchor.constraint(equalToConstant:Layout.rowHeight),
+            button.widthAnchor.constraint(equalToConstant:width),button.heightAnchor.constraint(equalToConstant:28)
+        ])
+        return row
+    }
     private func reloadGeneral() {
         if !generalRows.arrangedSubviews.isEmpty { updateGeneral(); return }
         for view in generalRows.arrangedSubviews { generalRows.removeArrangedSubview(view); view.removeFromSuperview() }
@@ -740,15 +752,26 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                 self.onLanguageChanged?()
             }
         }
-        let languageCaption = label(L("语言"),13); languageCaption.textColor = Ink.mid
-        let languageRow = NSStackView(views:[languageCaption,NSView(),language]); languageRow.orientation = .horizontal; languageRow.alignment = .centerY
-        languageRow.edgeInsets = NSEdgeInsets(top:0,left:0,bottom:0,right:24); generalRows.addArrangedSubview(languageRow)
-        NSLayoutConstraint.activate([languageRow.widthAnchor.constraint(equalTo:generalRows.widthAnchor),languageRow.heightAnchor.constraint(equalToConstant:Layout.rowHeight),language.widthAnchor.constraint(equalToConstant:104),language.heightAnchor.constraint(equalToConstant:28)])
+        addGeneralPickerRow(L("语言"),button:language,width:104)
         let state = SMAppService.mainApp.status
         addSwitchRow(L("开机自启"),isOn:state == .enabled || state == .requiresApproval,action:#selector(loginChanged(_:)),to:generalRows)
         addSwitchRow(L("在菜单栏显示图标"),isOn:store.menuBarIconVisible,action:#selector(menuBarIconChanged(_:)),to:generalRows)
+        let launchLabel = L("应用未启动时")
+        let launch = DropdownButton(store.hoverSettings.appLaunchTrigger.title,action:{})
+        launchButton = launch
+        launch.isChip = true; launch.setAccessibilityLabel(launchLabel)
+        launch.actionBlock = { [weak self,weak launch] in
+            guard let self,let launch else { return }
+            let options = AppLaunchTrigger.allCases
+            self.showPicker(options.map(\.title),selected:options.firstIndex(of:self.store.hoverSettings.appLaunchTrigger) ?? 0,from:launch,label:launchLabel) { [weak self] index in
+                guard let self else { return }
+                do { try self.store.configureHover(appLaunchTrigger:options[index]); self.onBindingsChanged?() }
+                catch { self.setStatus(error.localizedDescription) }
+                self.updateGeneral()
+            }
+        }
+        addGeneralPickerRow(launchLabel,button:launch,width:156)
         addSwitchRow(L("顶部收放（实验）"),isOn:store.hoverSettings.topEnabled,action:#selector(topEnabledChanged(_:)),to:generalRows,topHelp:true)
-        let caption = label(L("顶部收起方式"),13); caption.textColor = Ink.mid
         let mode = DropdownButton(store.hoverSettings.topHideMode.title,action:{})
         modeButton = mode
         mode.isChip = true; mode.isEnabled = store.hoverSettings.topEnabled
@@ -762,9 +785,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                 self.reloadGeneral()
             }
         }
-        let modeRow = NSStackView(views:[caption,NSView(),mode]); modeRow.orientation = .horizontal; modeRow.alignment = .centerY
-        modeRow.edgeInsets = NSEdgeInsets(top:0,left:0,bottom:0,right:24); generalRows.addArrangedSubview(modeRow)
-        NSLayoutConstraint.activate([modeRow.widthAnchor.constraint(equalTo:generalRows.widthAnchor),modeRow.heightAnchor.constraint(equalToConstant:Layout.rowHeight),mode.widthAnchor.constraint(equalToConstant:156),mode.heightAnchor.constraint(equalToConstant:28)])
+        let modeRow = addGeneralPickerRow(L("顶部收起方式"),button:mode,width:156)
         let modeInfo = NSButton(image:NSImage(systemSymbolName:"info.circle",accessibilityDescription:L("顶部收起方式说明"))!,target:self,action:#selector(showTopModeHelp(_:)))
         modeInfo.isBordered = false; modeInfo.contentTintColor = Ink.mid
         modeInfo.setAccessibilityLabel(L("顶部收起方式说明"))
@@ -787,6 +808,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             (#selector(topEnabledChanged(_:)),store.hoverSettings.topEnabled),
             (#selector(spaceSwitchChanged(_:)),store.hoverSettings.allowSpaceSwitch)]
         for (action,value) in states { switches[NSStringFromSelector(action)]?.state = value ? .on:.off }
+        launchButton?.title = store.hoverSettings.appLaunchTrigger.title
         modeButton?.title = store.hoverSettings.topHideMode.title
         modeButton?.isEnabled = store.hoverSettings.topEnabled; modeButton?.needsDisplay = true
         for view in generalRows.arrangedSubviews where view.identifier?.rawValue == "loginHint" { view.isHidden = state != .requiresApproval }

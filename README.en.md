@@ -28,7 +28,7 @@ Set automatic behavior, visible strip width, delays, and animation durations:
 
 <img src="docs/images/behavior.png" width="600" alt="Peek Behavior page: automatic behavior, visible strip, and timing settings">
 
-General contains language, launch at login, menu bar visibility, top edge hiding, and desktop switching. New configurations have top edge hiding off and desktop switching on:
+General contains language, launch at login, menu bar visibility, launch triggers for apps that aren’t running, top edge hiding, and desktop switching. New configurations have top edge hiding off and desktop switching on:
 
 <img src="docs/images/general.png" width="600" alt="Peek General page: language, launch at login, menu bar icon, top edge hiding, and desktop switching">
 
@@ -94,7 +94,9 @@ Turning it off removes Top from direction menus. Existing top bindings show Disa
 
 The red exclamation mark at the far right of an application row explains failed operations, disabled directions, or window position limits.
 
-Bindings, shortcuts, layout, and the last shown or hidden state remain after the target app quits. If you reopen an app that was hidden, Peek hides its window again once it is ready. The window may appear briefly during startup. Pressing the shortcut or entering the saved edge segment takes priority: Peek opens the app if needed, then shows its window. The app controls whether it creates a new window; Peek does not restore closed documents. If the window state is temporarily unknown, Peek keeps the binding for a later retry.
+Bindings, shortcuts, and saved edge segments remain after the target app quits. Under **General → When an app isn’t running**, choose **Launch with shortcut**, **Launch on hover**, or **Do nothing** (the default). This applies to all bindings. Shortcut launch uses the app’s assigned shortcut. Hover launch requires automatic behavior, a binding that allows hover, and a saved edge segment. Apps that are already running use their usual triggers.
+
+Peek restores the saved layout and hidden state only to the same live window. You can resize the main window at any time. Peek remembers its new size when you release the mouse and hides it as usual when the pointer leaves. If the app restarts or recreates its window, Peek uses the latest width and height to find it again. A differently sized login window stays visible while Peek waits for the main window.
 
 Peek reserves a 16×16pt area at each screen corner for system Hot Corners. Automatic behavior pauses when a large Dock interface, such as Launchpad or Mission Control, is detected. Detection still needs validation across macOS versions.
 

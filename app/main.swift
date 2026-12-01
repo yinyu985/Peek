@@ -35,12 +35,14 @@ final class Controller: NSObject,NSApplicationDelegate {
         hover.onInteractionEnded = { [weak self] in self?.refreshHoverTargets() }
         hover.onIntent = { [weak self] id,show in
             guard let self,let binding = self.store.bindings.first(where:{$0.id == id}) else { return }
-            self.toggler.setVisible(show,binding:binding)
+            self.toggler.setVisible(show,binding:binding,window:self.hoverWindows[id]?.identity)
         }
         toggler.onWindowState = { [weak self] snapshot in
             self?.hoverWindows[snapshot.id] = snapshot; self?.hover.update(snapshot)
         }
-        toggler.onWindowRemoved = { [weak self] id in self?.hoverWindows.removeValue(forKey:id); self?.hover.remove(id) }
+        toggler.onWindowRemoved = { [weak self] id in
+            self?.hoverWindows.removeValue(forKey:id); self?.hover.remove(id)
+        }
         toggler.onBindingStatus = { [weak self] id,message,error in self?.mainWindow.setBindingStatus(id,message,error) }
         toggler.onPermissionNeeded = { [weak self] in self?.openWindow(); self?.mainWindow.showPermissionNeeded() }
         // Recovery is automatic, not a permanent control on the preferences page.

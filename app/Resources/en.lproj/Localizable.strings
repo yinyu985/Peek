@@ -169,3 +169,7 @@
 "已删除 {0}" = "Removed {0}";
 "撤销" = "Undo";
 "撤销删除 {0}" = "Undo removal of {0}";
+"应用未启动时" = "When an app isn’t running";
+"快捷键启动" = "Launch with shortcut";
+"悬停启动" = "Launch on hover";
+"不触发" = "Do nothing";

@@ -58,6 +58,11 @@ struct ProcessStart: Codable, Equatable {
     }
 }
 enum ProcessIdentity { case same, gone, unknown }
+struct WindowIdentity: Codable, Equatable {
+    let pid: pid_t
+    let processStart: ProcessStart
+    let number: CGWindowID
+}
 enum WindowHideStrategy: String, Codable {
     case edgeMove, compression, minimize, shade, parked, appHide
     var animationMode: WindowAnimationMode {
@@ -84,6 +89,12 @@ struct WindowRecovery: Codable, Equatable {
     var originalMinimized: Bool? = nil
     var compressedFrame: CGRect? = nil // Last geometry written by Peek, never the expanded size.
     var compressionInProgress: Bool? = nil
+    var detachedRecoveryID: UUID? = nil
+    var journalID: UUID { detachedRecoveryID ?? bindingID }
+    var identity: WindowIdentity? {
+        guard let processStart,let windowNumber else { return nil }
+        return WindowIdentity(pid:pid,processStart:processStart,number:windowNumber)
+    }
 }
 private final class ManagedWindow {
     var element: AXUIElement
@@ -97,16 +108,20 @@ private final class ManagedWindow {
     var recalledWith: ApplicationRecallMethod?
     var inheritsHiddenState = false
     var needsSavedLayout = false
+    var hasManagedState = false
     init(_ element: AXUIElement,_ record: WindowRecovery,_ number: CGWindowID) {
         self.element = element; recovery = record; self.number = number
     }
 }
-private struct RecallAnchor: Codable {
+private struct RecallAnchor: Codable, Equatable {
     let screen: CGRect
     let frame: CGRect
     var hidden: Bool? = nil // Optional for migration from geometry-only anchors.
+    var identity: WindowIdentity? = nil
+    var confirmedForHide: Bool? = nil
+    var lastHiddenSize: CGSize? = nil
 }
-private enum WindowInterruption: Error { case userInteraction, superseded }
+private enum WindowInterruption: Error { case userInteraction, superseded, sizeMismatch }
 final class WindowController {
     private let worker = DispatchQueue(label:"Peek.WindowControl",qos:.userInitiated)
     private var windows: [UUID:ManagedWindow] = [:] // Worker queue only.
@@ -131,6 +146,7 @@ final class WindowController {
     private let recallMemory: ApplicationRecallMemory
     private let anchorDefaults: UserDefaults
     private var anchors: [String:RecallAnchor] = [:] // Worker queue only.
+    private var skippedSizes: [UUID:CGSize] = [:] // Suppress repeated discovery logs.
     private var automaticRequest = false
     private var skipInheritanceOnce = Set<UUID>() // Undo/direction changes are not app restarts.
     var onWindowState: ((HoverWindow)->Void)?
@@ -162,14 +178,27 @@ final class WindowController {
     init(recoveryURL: URL? = nil,recallDefaults: UserDefaults = .standard) {
         recallMemory = ApplicationRecallMemory(defaults:recallDefaults)
         anchorDefaults = recallDefaults
+        var migratedSizes = false
         if let data = recallDefaults.data(forKey:"RecallAnchors.v1"),
-           let saved = try? JSONDecoder().decode([String:RecallAnchor].self,from:data) { anchors = saved }
+           let saved = try? JSONDecoder().decode([String:RecallAnchor].self,from:data) {
+            anchors = saved.mapValues { old in
+                var anchor = old
+                if anchor.lastHiddenSize == nil,anchor.hidden == true,anchor.confirmedForHide == true {
+                    anchor.lastHiddenSize = anchor.frame.size
+                    migratedSizes = true
+                }
+                return anchor
+            }
+        }
         journal = RecoveryJournal(url:recoveryURL ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Peek/window-recovery.json"))
         observer = NSWorkspace.shared.notificationCenter.addObserver(forName:NSWorkspace.activeSpaceDidChangeNotification,object:nil,queue:.main) { [weak self] _ in
             guard let self else { return }; self.epochLock.lock(); self.epoch += 1; self.epochLock.unlock()
         }
         do {
             records = try journal.load()
+            if migratedSizes,let data = try? JSONEncoder().encode(anchors) {
+                anchorDefaults.set(data,forKey:"RecallAnchors.v1")
+            }
         } catch {
             recoveryReadFailed = true; journalIssue = error as? RecoveryJournal.Issue
             output("recovery_read_failed",["reason":(error as? RecoveryJournal.Issue)?.rawValue ?? "journal_read_or_decode","domain":(error as NSError).domain,"code":(error as NSError).code])
@@ -263,22 +292,78 @@ final class WindowController {
         return true
     }
     private func retireEndedTarget(_ id: UUID) throws {
-        // Prefer an application handoff even if WindowServer has already
-        // removed the old ID; otherwise discovery replays the hidden anchor.
+        // End app-hide ownership when a verified replacement is visible.
         if let target = windows[id],try adoptVisibleApplicationWindow(target) { return }
-        guard let record = windows[id]?.recovery ?? records[id],targetEnded(record) else { return }
+        guard let record = windows[id]?.recovery ?? records[id] else { return }
+        let saved = records[id]
+        if saved?.hideStrategy == .edgeMove || (saved == nil && windows[id]?.recovery.hideStrategy == nil),
+           let (element,number,frame) = visibleReplacement(for:record) {
+            if let saved {
+                var detached = saved
+                detached.detachedRecoveryID = UUID()
+                records.removeValue(forKey:id)
+                records[detached.journalID] = detached
+                do { try persist() } catch {
+                    records.removeValue(forKey:detached.journalID); records[id] = saved; throw error
+                }
+            }
+            let target = ManagedWindow(element,WindowRecovery(bindingID:id,pid:record.pid,launch:record.launch,bundle:record.bundle,
+                original:frame,processStart:record.processStart,windowNumber:number),number)
+            target.hasShown = true
+            windows[id] = target
+            output(saved == nil ? "window_target_selected":"window_recovery_detached",
+                ["binding":id.uuidString,"pid":record.pid,"previous_window":record.windowNumber ?? 0,
+                 "window":number,"replay_hidden":false])
+            return
+        }
+        guard targetEnded(record) else { return }
         let oldWindow = windows.removeValue(forKey:id)
         if let oldRecord = records.removeValue(forKey:id) {
             do { try persist() } catch { windows[id] = oldWindow; records[id] = oldRecord; throw error }
         }
     }
-    private func remember(_ snapshot: HoverWindow) {
+    private func matchesHiddenSize(_ size: CGSize,for id: UUID) -> Bool {
+        guard let saved = anchors[id.uuidString]?.lastHiddenSize else { return true }
+        return saved == size
+    }
+    private func checkHiddenSize(_ size: CGSize,for id: UUID) throws {
+        guard let saved = anchors[id.uuidString]?.lastHiddenSize,size != saved else {
+            skippedSizes.removeValue(forKey:id)
+            return
+        }
+        if skippedSizes[id] != size {
+            skippedSizes[id] = size
+            output("window_size_skipped",["binding":id.uuidString,"width":size.width,"height":size.height,
+                "last_hidden_width":saved.width,"last_hidden_height":saved.height])
+        }
+        throw WindowInterruption.sizeMismatch
+    }
+    private func checkLiveSize(_ target: ManagedWindow,expected: CGSize) throws {
+        guard alive(target.recovery),axWindowNumber(target.element) == target.number,let frame = axFrame(target.element) else {
+            throw PeekError.message(L("目标窗口状态无法确认，未执行收放。"))
+        }
+        // The destination and journal were calculated for this operation's geometry.
+        if frame.size != expected { throw WindowInterruption.userInteraction }
+    }
+    private func remember(_ snapshot: HoverWindow,completedHide: Bool = false) {
         let key = snapshot.id.uuidString
-        // Offline edge placeholders and newly discovered windows must not
-        // overwrite the last confirmed application state before it is applied.
-        guard !snapshot.recallPending,snapshot.pid != nil,windows[snapshot.id]?.inheritsHiddenState != true else { return }
-        if let old = anchors[key],old.screen == snapshot.screen,old.frame == snapshot.frame,old.hidden == snapshot.hidden { return }
-        anchors[key] = RecallAnchor(screen:snapshot.screen,frame:snapshot.frame,hidden:snapshot.hidden)
+        // Only live snapshots of the selected window can update the anchor.
+        guard !snapshot.recallPending,let target = windows[snapshot.id],let identity = target.recovery.identity,
+              snapshot.identity == identity,!target.inheritsHiddenState else { return }
+        let previousSize = anchors[key]?.lastHiddenSize
+        let visibleResize = !snapshot.hidden && previousSize != nil && previousSize != snapshot.frame.size
+        guard target.hasManagedState || visibleResize else { return }
+        if !snapshot.hidden,interactionProvider() { return }
+        if visibleResize {
+            target.hasManagedState = true
+            output("window_size_updated",["binding":key,"pid":identity.pid,"window":identity.number,
+                "width":snapshot.frame.width,"height":snapshot.frame.height])
+        }
+        let size = completedHide || visibleResize ? snapshot.frame.size:previousSize
+        let anchor = RecallAnchor(screen:snapshot.screen,frame:snapshot.frame,hidden:snapshot.hidden,identity:identity,
+            confirmedForHide:true,lastHiddenSize:size)
+        guard anchor != anchors[key] else { return }
+        anchors[key] = anchor
         if let data = try? JSONEncoder().encode(anchors) { anchorDefaults.set(data,forKey:"RecallAnchors.v1") }
     }
     private func hasNoStandardWindows(_ app: NSRunningApplication) -> Bool {
@@ -292,10 +377,16 @@ final class WindowController {
         }
     }
     private func openForRecall(_ binding: AppBinding,source: String,token: UInt,settings: HoverSettings,trace: String) throws {
-        guard let url = binding.resolvedURL else { throw PeekError.message(L("找不到目标应用，请检查是否已安装。")) }
         try checkForegroundWait()
-        DispatchQueue.main.sync {
-            guard !self.quitting,self.latestForegroundIntent == binding.id,self.animationSettings == settings,self.requestEpoch[binding.id,default:0] == token,self.allowsRequest(binding,source:source) else { return }
+        try DispatchQueue.main.sync {
+            guard !self.quitting,self.latestForegroundIntent == binding.id,self.animationSettings == settings,
+                  self.requestEpoch[binding.id,default:0] == token,self.allowsRequest(binding,source:source) else {
+                throw WindowInterruption.superseded
+            }
+            guard settings.appLaunchTrigger.allows(source) || binding.runningApplication != nil else {
+                throw WindowInterruption.superseded
+            }
+            guard let url = binding.resolvedURL else { throw PeekError.message(L("找不到目标应用，请检查是否已安装。")) }
             let config = NSWorkspace.OpenConfiguration()
             config.activates = true; config.createsNewApplicationInstance = false; config.addsToRecentItems = false
             NSWorkspace.shared.openApplication(at:url,configuration:config) { _,error in
@@ -303,15 +394,9 @@ final class WindowController {
             }
         }
     }
-    // App hide owns application visibility, not the lifetime of a login window.
-    // A visible replacement can complete that ownership without restoring the
-    // old window's geometry. Never use this path for move/minimize recovery.
-    @discardableResult
-    private func adoptVisibleApplicationWindow(_ target: ManagedWindow) throws -> Bool {
-        let old = target.recovery
-        guard old.hideStrategy == .appHide,old.applicationHidden == true,
-              old.windowNumber == target.number,alive(old),!interactionProvider(),
-              !SystemInterface.pausesAutomaticControl else { return false }
+    private func visibleReplacement(for old: WindowRecovery) -> (AXUIElement,CGWindowID,CGRect)? {
+        guard let oldNumber = old.windowNumber,alive(old),!interactionProvider(),
+              !SystemInterface.pausesAutomaticControl else { return nil }
         let epoch = spaceEpoch()
         let application = AXUIElementCreateApplication(old.pid)
         AXUIElementSetMessagingTimeout(application,0.25)
@@ -320,16 +405,23 @@ final class WindowController {
             guard alive(old),spaceEpoch() == epoch,!interactionProvider(),
                   NSRunningApplication(processIdentifier:old.pid)?.isHidden == false,
                   let listed = axRead(application,kAXWindowsAttribute) as? [AXUIElement],
-                  listed.allSatisfy({ axWindowNumber($0) != nil }) else { return false }
+                  listed.allSatisfy({ element in
+                      guard let number = axWindowNumber(element) else { return false }
+                      return number != oldNumber
+                  }) else { return nil }
             var candidates: [AXUIElement] = []
             for key in [kAXFocusedWindowAttribute,kAXMainWindowAttribute] {
-                guard let value = axRead(application,key),CFGetTypeID(value) == AXUIElementGetTypeID() else { continue }
-                candidates.append(value as! AXUIElement)
+                var value: CFTypeRef?
+                let result = AXUIElementCopyAttributeValue(application,key as CFString,&value)
+                if result == .noValue || result == .attributeUnsupported { continue }
+                guard result == .success,let value,CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+                let element = value as! AXUIElement
+                guard let number = axWindowNumber(element),number != oldNumber else { return nil }
+                candidates.append(element)
             }
             // A still-published old window is not a confirmed replacement.
-            guard !(listed+candidates).contains(where:{ axWindowNumber($0) == target.number }),
-                  let visible = CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],kCGNullWindowID) as? [[String:Any]],
-                  !visible.contains(where:{ ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value == target.number }) else { return false }
+            guard let visible = ApplicationHoverArea.visibleWindows(),
+                  !visible.contains(where:{ ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value == oldNumber }) else { return nil }
             let verified = candidates.compactMap { element -> (AXUIElement,CGWindowID,CGRect)? in
                 AXUIElementSetMessagingTimeout(element,0.25)
                 var pid: pid_t = 0
@@ -337,7 +429,7 @@ final class WindowController {
                       axRead(element,kAXSubroleAttribute) as? String == kAXStandardWindowSubrole,
                       axRead(element,kAXMinimizedAttribute) as? Bool == false,
                       axRead(element,"AXFullScreen") as? Bool != true,
-                      let number = axWindowNumber(element),let frame = axFrame(element),
+                      let number = axWindowNumber(element),let frame = axFrame(element),matchesHiddenSize(frame.size,for:old.bindingID),
                       WindowSpaces.membership(number) == .current,
                       let info = visible.first(where:{ ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value == number &&
                           ($0[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == old.pid }),
@@ -346,14 +438,22 @@ final class WindowController {
                       near(frame.origin,actual.origin),sameSize(frame.size,actual.size) else { return nil }
                 return (element,number,frame)
             }.first
-            guard let verified else { return false }
+            guard let verified else { return nil }
             if let previous = replacement {
-                guard previous.1 == verified.1,near(previous.2.origin,verified.2.origin),sameSize(previous.2.size,verified.2.size) else { return false }
+                guard previous.1 == verified.1,near(previous.2.origin,verified.2.origin),sameSize(previous.2.size,verified.2.size) else { return nil }
             }
             replacement = verified
             if sample < 2 { Thread.sleep(forTimeInterval:0.025) }
         }
-        guard let (element,number,frame) = replacement,alive(old),spaceEpoch() == epoch,
+        guard alive(old),spaceEpoch() == epoch,
+              !interactionProvider(),!SystemInterface.pausesAutomaticControl else { return nil }
+        return replacement
+    }
+    @discardableResult
+    private func adoptVisibleApplicationWindow(_ target: ManagedWindow) throws -> Bool {
+        let old = target.recovery
+        guard old.hideStrategy == .appHide,old.applicationHidden == true,old.windowNumber == target.number,
+              let (element,number,frame) = visibleReplacement(for:old),
               !interactionProvider(),!SystemInterface.pausesAutomaticControl else { return false }
         let saved = records.removeValue(forKey:old.bindingID)
         do { try persist() } catch { records[old.bindingID] = saved; throw error }
@@ -362,7 +462,7 @@ final class WindowController {
             original:frame,
             processStart:old.processStart,windowNumber:number)
         target.hidden = false; target.hasShown = true; target.generation += 1
-        target.inheritsHiddenState = false; target.needsSavedLayout = false
+        target.inheritsHiddenState = false; target.needsSavedLayout = false; target.hasManagedState = false
         target.recalledWith = nil; target.tuckedOrigin = nil; target.revealWidth = 0
         output("application_window_replaced",["binding":old.bindingID.uuidString,"pid":old.pid,
             "previous_window":old.windowNumber ?? 0,"window":number,"reason":"visible_application_replaced_hidden_target"])
@@ -375,6 +475,7 @@ final class WindowController {
               saved.hideStrategy == .appHide,saved.applicationHidden == true,
               alive(saved),let number = saved.windowNumber else { return nil }
         let target = ManagedWindow(recoveredElement(saved) ?? AXUIElementCreateApplication(saved.pid),saved,number)
+        target.hasManagedState = isConfirmed(saved)
         target.hidden = true; windows[binding.id] = target
         try adoptVisibleApplicationWindow(target)
         output("recovery_reattached",["binding":binding.id.uuidString,"pid":saved.pid,"window":number,"strategy":"appHide"])
@@ -393,7 +494,7 @@ final class WindowController {
                   return (aa.isNull ? 0:aa.width*aa.height) < (bb.isNull ? 0:bb.width*bb.height)
               }),screen.intersects(record.original) else { return nil }
         return HoverWindow(id:binding.id,edge:binding.selectedEdge,screen:screen,frame:record.original,hidden:false,
-            pid:record.pid,onCurrentSpace:membership == .current,recallPending:true)
+            identity:record.identity,onCurrentSpace:membership == .current,recallPending:true)
     }
     private func select(_ binding: AppBinding,allowOtherSpaces: Bool = false) throws -> ManagedWindow {
         try retireEndedTarget(binding.id)
@@ -402,7 +503,12 @@ final class WindowController {
             if axWindowNumber(existing.element) != existing.number || axFrame(existing.element) == nil,
                let refreshed = recoveredElement(existing.recovery) { existing.element = refreshed }
             if existing.recovery.hideStrategy == .appHide,alive(existing.recovery) { return existing }
-            if alive(existing.recovery),axWindowNumber(existing.element) == existing.number,axFrame(existing.element) != nil { return existing }
+            if alive(existing.recovery),axWindowNumber(existing.element) == existing.number,let frame = axFrame(existing.element) {
+                if existing.needsSavedLayout,anchors[binding.id.uuidString]?.frame.size != frame.size {
+                    existing.needsSavedLayout = false; existing.inheritsHiddenState = false
+                }
+                return existing
+            }
             // A journal owns a particular hidden window. A visible application
             // binding does not: startup/login windows can disappear while their
             // WindowServer IDs remain listed. Do not wait for ID destruction.
@@ -421,7 +527,7 @@ final class WindowController {
         guard records[binding.id] == nil || restoreRecord(binding.id,allowSpaceSwitch:allowOtherSpaces) else {
             throw PeekError.failure("recovery_incomplete",L("窗口尚未恢复，请打开目标应用后再按快捷键重试。"))
         }
-        guard let app = NSRunningApplication.runningApplications(withBundleIdentifier:binding.bundleID).first(where:{!$0.isTerminated}),let launch = app.launchDate else {
+        guard let app = binding.runningApplication,let launch = app.launchDate else {
             throw PeekError.message(L("请先打开 {0} 的目标窗口，再按快捷键。",binding.name))
         }
         guard !app.isHidden else { throw PeekError.message(L("请先从 Dock 显示 {0}，再绑定窗口。",binding.name)) }
@@ -431,12 +537,23 @@ final class WindowController {
             if let value = axRead(application,key),CFGetTypeID(value) == AXUIElementGetTypeID(),
                !candidates.contains(where:{CFEqual($0,value)}) { candidates.append(value as! AXUIElement) }
         }
-        let all = candidates.filter {
+        let anchor = anchors[binding.id.uuidString]
+        let processStart = ProcessStart.read(app.processIdentifier)
+        let knownNumber: CGWindowID?
+        if anchor?.confirmedForHide == true,let saved = anchor?.identity,
+           saved.pid == app.processIdentifier,saved.processStart == processStart { knownNumber = saved.number }
+        else { knownNumber = nil }
+        var mismatchedSize: CGSize?
+        let all = candidates.filter { element in
             var pid: pid_t = 0
-            return AXUIElementGetPid($0,&pid) == .success && pid == app.processIdentifier &&
-                axRead($0,kAXSubroleAttribute) as? String == kAXStandardWindowSubrole &&
-                (axRead($0,kAXMinimizedAttribute) as? Bool) == false && axFrame($0) != nil
+            guard AXUIElementGetPid(element,&pid) == .success,pid == app.processIdentifier,
+                  axRead(element,kAXSubroleAttribute) as? String == kAXStandardWindowSubrole,
+                  axRead(element,kAXMinimizedAttribute) as? Bool == false,let frame = axFrame(element) else { return false }
+            if let knownNumber,axWindowNumber(element) == knownNumber { return true }
+            guard matchesHiddenSize(frame.size,for:binding.id) else { mismatchedSize = frame.size; return false }
+            return true
         }
+        if all.isEmpty,let mismatchedSize { try checkHiddenSize(mismatchedSize,for:binding.id) }
         if let replaced {
             guard replaced.recovery.pid == app.processIdentifier,alive(replaced.recovery) else {
                 throw PeekError.message(L("应用身份暂时无法确认，已保留恢复记录，请稍后重试。"))
@@ -447,6 +564,8 @@ final class WindowController {
             let matches = all.filter { axRead($0,kAXTitleAttribute) as? String == title }
             guard matches.count == 1 else { throw PeekError.message(L("找不到唯一匹配的窗口，请重新选择窗口。")) }
             selected = matches[0]
+        } else if let knownNumber,let exact = all.first(where:{ axWindowNumber($0) == knownNumber }) {
+            selected = exact
         } else if let focused = axRead(application,kAXFocusedWindowAttribute),CFGetTypeID(focused) == AXUIElementGetTypeID(),all.contains(where:{CFEqual($0,focused)}) {
             selected = focused as! AXUIElement
         } else if let main = axRead(application,kAXMainWindowAttribute),CFGetTypeID(main) == AXUIElementGetTypeID(),all.contains(where:{CFEqual($0,main)}) {
@@ -473,26 +592,32 @@ final class WindowController {
         guard let frame = observedFrame,let number = observedNumber else {
             throw PeekError.message(L("无法确认当前桌面的目标窗口；未移动或切换桌面。"))
         }
+        if number != knownNumber { try checkHiddenSize(frame.size,for:binding.id) }
         var writable = DarwinBoolean(false)
         guard AXUIElementIsAttributeSettable(selected,kAXPositionAttribute as CFString,&writable) == .success,writable.boolValue else { throw PeekError.message(L("这个窗口不支持位置控制。")) }
-        let record = WindowRecovery(bindingID:binding.id,pid:app.processIdentifier,launch:launch.timeIntervalSince1970,bundle:binding.bundleID,original:frame,processStart:ProcessStart.read(app.processIdentifier),windowNumber:number)
+        let record = WindowRecovery(bindingID:binding.id,pid:app.processIdentifier,launch:launch.timeIntervalSince1970,bundle:binding.bundleID,original:frame,processStart:processStart,windowNumber:number)
         let managed = ManagedWindow(selected,record,number)
+        managed.hasManagedState = isConfirmed(record)
         if let replaced {
             replaced.generation += 1
             managed.hasShown = replaced.hasShown
-            managed.inheritsHiddenState = replaced.inheritsHiddenState
             // This is not an app restart: never replay the startup/login
             // window's geometry or a completed hide on the new main window.
             managed.needsSavedLayout = false
         } else {
-            let inherit = skipInheritanceOnce.remove(binding.id) == nil
-            managed.inheritsHiddenState = inherit && anchors[binding.id.uuidString]?.hidden == true
-            managed.needsSavedLayout = inherit && anchors[binding.id.uuidString] != nil
+            let inherit = skipInheritanceOnce.remove(binding.id) == nil && managed.hasManagedState && frame.size == anchor?.frame.size
+            managed.inheritsHiddenState = inherit && anchor?.hidden == true
+            managed.needsSavedLayout = inherit
         }
         output("window_target_selected",["binding":binding.id.uuidString,"pid":record.pid,"window":number,
-            "previous_window":replaced?.number ?? 0,"replaced_unowned":replaced != nil])
+            "previous_window":replaced?.number ?? anchor?.identity?.number ?? 0,"replaced_unowned":replaced != nil,
+            "replay_hidden":managed.inheritsHiddenState])
         windows[binding.id] = managed
         return managed
+    }
+    private func isConfirmed(_ record: WindowRecovery) -> Bool {
+        guard let identity = record.identity,let saved = anchors[record.bindingID.uuidString] else { return false }
+        return saved.confirmedForHide == true && saved.identity == identity
     }
     private func serverOwns(_ record: WindowRecovery) -> Bool {
         guard alive(record),let number = record.windowNumber,
@@ -626,6 +751,7 @@ final class WindowController {
             do { try persist() } catch { target.recovery = old; records[binding.id] = previousRecord; throw error }
             do {
                 try respectUserInteraction()
+                try checkLiveSize(target,expected:frame.size)
                 guard spaceEpoch() == epoch,!app.isHidden else { throw PeekError.message(L("应用或桌面状态改变，已停止收起。")) }
             } catch {
                 // The hide was not issued. Never claim a hide performed by the user.
@@ -691,7 +817,7 @@ final class WindowController {
         }),screen.intersects(frame) else { throw PeekError.message(L("原显示器已断开，请恢复窗口后重新绑定。")) }
         output("window_toggle",["success":true,"bundle":binding.bundleID,"hidden":target.hidden,"backend":"appHide","animation_mode":"systemHide","source":source,"duration_ms":(ProcessInfo.processInfo.systemUptime-began)*1000])
         return HoverWindow(id:binding.id,edge:.top,screen:screen,frame:frame,hidden:target.hidden,manualHide:target.hidden && source == "hotkey",
-            pid:target.recovery.pid,onCurrentSpace:applicationMembership(target.recovery) == .current,automaticHideDeferred:automaticHideDeferred)
+            identity:target.recovery.identity,onCurrentSpace:applicationMembership(target.recovery) == .current,automaticHideDeferred:automaticHideDeferred)
     }
     private func waitRestoredFrame(_ target: ManagedWindow,_ frame: CGRect) -> Bool {
         let deadline = ProcessInfo.processInfo.systemUptime+1.2
@@ -737,7 +863,7 @@ final class WindowController {
             let frame = target.recovery.original
             guard let screen = screens.first(where:{ $0.intersects(frame) }) else { return nil }
             return HoverWindow(id:binding.id,edge:binding.selectedEdge,screen:screen,frame:frame,hidden:false,
-                pid:target.recovery.pid,onCurrentSpace:true)
+                identity:target.recovery.identity,onCurrentSpace:true)
         }
         let membership = applicationMembership(target.recovery)
         guard membership == .current || (allowOtherSpaces && membership == .other) else { return nil }
@@ -753,7 +879,7 @@ final class WindowController {
             target.recovery.hideStrategy = nil; target.recovery.applicationHidden = nil; target.recovery.hiddenSpaceIDs = nil; target.recovery.parkedFrame = nil
             records.removeValue(forKey:binding.id); try? persist()
             guard let screen = screens.first(where:{$0.intersects(actual)}) else { return nil }
-            return HoverWindow(id:binding.id,edge:.top,screen:screen,frame:actual,hidden:false,pid:target.recovery.pid,onCurrentSpace:membership == .current)
+            return HoverWindow(id:binding.id,edge:.top,screen:screen,frame:actual,hidden:false,identity:target.recovery.identity,onCurrentSpace:membership == .current)
         }
         guard appHidden else { return nil }
         let frame = target.recovery.original
@@ -761,7 +887,7 @@ final class WindowController {
             let aa = a.intersection(frame),bb = b.intersection(frame)
             return (aa.isNull ? 0:aa.width*aa.height) < (bb.isNull ? 0:bb.width*bb.height)
         }),screen.intersects(frame) else { return nil }
-        return HoverWindow(id:binding.id,edge:.top,screen:screen,frame:frame,hidden:true,pid:target.recovery.pid,onCurrentSpace:membership == .current)
+        return HoverWindow(id:binding.id,edge:.top,screen:screen,frame:frame,hidden:true,identity:target.recovery.identity,onCurrentSpace:membership == .current)
     }
     private func setMinimized(_ minimized: Bool,_ target: ManagedWindow) throws {
         guard alive(target.recovery),axWindowNumber(target.element) == target.number else { throw PeekError.message(L("目标窗口身份已改变，已停止操作。")) }
@@ -837,17 +963,19 @@ final class WindowController {
         guard !bindings.isEmpty else { return }
         hoverRefreshPending = true
         let allowSpaceSwitch = animationSettings.allowSpaceSwitch
+        let allowHoverLaunch = animationSettings.appLaunchTrigger == .hover
         let top = NSScreen.screens.first?.frame.maxY ?? 0
         let screens = NSScreen.screens.map { CGRect(x:$0.frame.minX,y:top-$0.frame.maxY,width:$0.frame.width,height:$0.frame.height) }
         worker.async {
             var snapshots: [HoverWindow] = []
             var missing: [UUID] = []
-            var rehide: [AppBinding] = []
+            var rehide: [(AppBinding,WindowIdentity)] = []
             for binding in bindings {
                 try? self.retireEndedTarget(binding.id)
                 if self.windows[binding.id] == nil,self.records[binding.id] == nil,
                    let anchor = self.anchors[binding.id.uuidString],screens.contains(anchor.screen) {
-                    let running = NSRunningApplication.runningApplications(withBundleIdentifier:binding.bundleID).first(where:{ !$0.isTerminated })
+                    let running = binding.runningApplication
+                    if running == nil && !allowHoverLaunch { missing.append(binding.id); continue }
                     let noWindows: Bool
                     if let running,!running.isHidden {
                         noWindows = self.hasNoStandardWindows(running)
@@ -883,7 +1011,7 @@ final class WindowController {
                 }
                 let membership = WindowSpaces.membership(target.number)
                 if target.inheritsHiddenState {
-                    rehide.append(binding)
+                    if let identity = target.recovery.identity { rehide.append((binding,identity)) }
                     // Do not publish a visible state or start Hover leave
                     // tracking until the inherited state has been applied.
                     continue
@@ -916,7 +1044,7 @@ final class WindowController {
                     let aa = a.intersection(frame),bb = b.intersection(frame)
                     return (aa.isNull ? 0:aa.width*aa.height) < (bb.isNull ? 0:bb.width*bb.height)
                 }),screen.intersects(frame) else { missing.append(binding.id); continue }
-                snapshots.append(HoverWindow(id:binding.id,edge:binding.selectedEdge,screen:screen,frame:frame,hidden:target.hidden,pid:target.recovery.pid,revealWidth:target.revealWidth,onCurrentSpace:membership == .current))
+                snapshots.append(HoverWindow(id:binding.id,edge:binding.selectedEdge,screen:screen,frame:frame,hidden:target.hidden,identity:target.recovery.identity,revealWidth:target.revealWidth,onCurrentSpace:membership == .current))
             }
             for snapshot in snapshots { self.remember(snapshot) }
             DispatchQueue.main.async {
@@ -924,15 +1052,15 @@ final class WindowController {
                 guard !self.quitting else { return }
                 for id in missing { self.onWindowRemoved?(id) }
                 for snapshot in snapshots where !self.detachedIDs.contains(snapshot.id) { self.onWindowState?(snapshot) }
-                for binding in rehide where !self.busyIDs.contains(binding.id) {
-                    self.request(binding,show:false,source:"lifecycle")
+                for (binding,identity) in rehide where !self.busyIDs.contains(binding.id) {
+                    self.request(binding,show:false,source:"lifecycle",expectedWindow:identity)
                 }
             }
         }
     }
     func toggle(_ binding: AppBinding) { request(binding,show:nil,source:"hotkey") }
-    func setVisible(_ show: Bool,binding: AppBinding) { request(binding,show:show,source:"hover") }
-    private func request(_ binding: AppBinding,show: Bool?,source: String) {
+    func setVisible(_ show: Bool,binding: AppBinding,window: WindowIdentity?) { request(binding,show:show,source:"hover",expectedWindow:window) }
+    private func request(_ binding: AppBinding,show: Bool?,source: String,expectedWindow: WindowIdentity? = nil) {
         let trace = UUID().uuidString
         func skipped(_ reason: String) { output("request_skipped",["request":trace,"binding":binding.id.uuidString,"reason":reason]) }
         output("window_request",["request":trace,"binding":binding.id.uuidString,"bundle":binding.bundleID,"source":source,"intent":show.map{$0 ? "show":"hide"} ?? "toggle"])
@@ -940,6 +1068,9 @@ final class WindowController {
         guard !detachedIDs.contains(binding.id),allowsRequest(binding,source:source) else { skipped("binding_disabled_or_changed"); return }
         if source != "hotkey",SystemInterface.pausesAutomaticControl { skipped("system_interface_or_hot_corner"); return }
         if source == "lifecycle",binding.selectedEdge == .top,!animationSettings.topEnabled { skipped("top_disabled"); return }
+        if show != false,!animationSettings.appLaunchTrigger.allows(source),binding.runningApplication == nil {
+            skipped("app_launch_disabled"); return
+        }
         guard AXIsProcessTrusted() else { skipped("accessibility_permission_missing"); onPermissionNeeded?(); return }
         if source == "hotkey" || (source == "hover" && show == true) { latestForegroundIntent = binding.id }
         if busyIDs.contains(binding.id) {
@@ -1001,8 +1132,6 @@ final class WindowController {
                 try self.journal.checkUnchanged()
                 try self.respectUserInteraction()
                 try self.retireEndedTarget(binding.id)
-                // A queued lifecycle task must yield to an intervening recall.
-                if source == "lifecycle",self.windows[binding.id]?.inheritsHiddenState != true { throw WindowInterruption.userInteraction }
                 if show == false,self.windows[binding.id] == nil { throw WindowInterruption.userInteraction }
                 let recalled = deadline != nil || show != false && (self.windows[binding.id]?.inheritsHiddenState == true ||
                     (self.windows[binding.id] == nil && self.records[binding.id] == nil))
@@ -1012,7 +1141,7 @@ final class WindowController {
                     self.worker.asyncAfter(deadline:.now()+0.1,execute:DispatchWorkItem { perform(deadline) }); return
                 }
                 if deadline == nil,show != false,self.windows[binding.id] == nil,self.records[binding.id] == nil {
-                    let app = NSRunningApplication.runningApplications(withBundleIdentifier:binding.bundleID).first(where:{ !$0.isTerminated })
+                    let app = binding.runningApplication
                     let empty = app.map { self.hasNoStandardWindows($0) } ?? true
                     if empty {
                         phase = "launch"
@@ -1024,6 +1153,16 @@ final class WindowController {
                 if let deadline { output("recall_window_ready",["wait_ms":Int((ProcessInfo.processInfo.systemUptime-deadline+12)*1000)]) }
                 let show = recalled ? true:show
                 let target = try self.select(binding,allowOtherSpaces:animation.allowSpaceSwitch)
+                // Queued automatic hides belong to the window that armed them.
+                if show == false && (expectedWindow == nil || expectedWindow != target.recovery.identity ||
+                                     (source == "lifecycle" && !target.inheritsHiddenState)) {
+                    output("automatic_hide_skipped",["binding":binding.id.uuidString,"expected_window":expectedWindow?.number ?? 0,
+                        "window":target.number,"source":source,"reason":source == "lifecycle" && !target.inheritsHiddenState ? "saved_hide_no_longer_applies":"target_changed"])
+                    throw WindowInterruption.superseded
+                }
+                let focusOnly = !target.hidden && target.recovery.hideStrategy == nil && !target.needsSavedLayout &&
+                    ((show == true && (recalled || !target.hasManagedState || expectedWindow != target.recovery.identity)) ||
+                     (show == nil && !target.hasManagedState && !self.isFocused(target)))
                 if source != "lifecycle" { target.inheritsHiddenState = false }
                 // App hide never changes geometry, including the first login
                 // window published during launch. Use the application's layout.
@@ -1032,6 +1171,10 @@ final class WindowController {
                    let saved = self.anchors[binding.id.uuidString],screens.contains(where:{$0.0 == saved.screen}),
                    axRead(target.element,"AXFullScreen") as? Bool != true {
                     try self.respectUserInteraction()
+                    guard self.alive(target.recovery),axWindowNumber(target.element) == target.number else {
+                        throw PeekError.message(L("目标窗口身份已改变，已停止操作。"))
+                    }
+                    try self.checkLiveSize(target,expected:saved.frame.size)
                     phase = "restore_layout"
                     let before = target.recovery
                     let layoutEpoch = self.spaceEpoch(); mutationEpoch = layoutEpoch
@@ -1039,12 +1182,12 @@ final class WindowController {
                     // application geometry. Never reuse an old window journal.
                     self.records[binding.id] = before; try self.persist(); mutated = true
                     target.hidden = true // Partial layout writes also need recovery.
-                    if !self.sameSize(before.original.size,saved.frame.size) {
-                        guard axResize(target.element,saved.frame.size) else { throw PeekError.message(L("窗口拒绝恢复保存的尺寸，请稍后重试。")) }
-                    }
                     try self.respectUserInteraction()
                     guard self.spaceEpoch() == layoutEpoch,WindowSpaces.membership(target.number) == .current else {
                         throw PeekError.message(L("桌面状态已改变，已停止收放。"))
+                    }
+                    guard self.alive(target.recovery),axWindowNumber(target.element) == target.number else {
+                        throw PeekError.message(L("目标窗口身份已改变，已停止操作。"))
                     }
                     guard axMove(target.element,saved.frame.origin),let actual = axFrame(target.element) else {
                         throw PeekError.message(L("窗口拒绝恢复保存的位置，请稍后重试。"))
@@ -1154,10 +1297,20 @@ final class WindowController {
                 guard self.spaceEpoch() == currentEpoch,WindowSpaces.membership(target.number) == .current else {
                     throw PeekError.message(L("桌面状态已改变，已停止收放。"))
                 }
+                if focusOnly {
+                    if !focusPrepared { try self.focus(target) }
+                    guard let actual = axFrame(target.element),axWindowNumber(target.element) == target.number else {
+                        throw PeekError.message(L("目标窗口状态无法确认，未执行收放。"))
+                    }
+                    target.hasShown = true
+                    snapshot = HoverWindow(id:binding.id,edge:binding.selectedEdge,screen:screen.0,frame:actual,hidden:false,
+                        identity:target.recovery.identity)
+                    message = L("窗口已展开"); success = true
+                } else {
                 func checkHoverHide() throws {
                     guard hide && source == "hover" else { return }
                     guard let pointer = self.pointerProvider() else { throw WindowInterruption.userInteraction }
-                    let area = HoverWindow(id:binding.id,edge:binding.selectedEdge,screen:screen.0,frame:start,hidden:false,pid:target.recovery.pid,revealWidth:target.revealWidth)
+                    let area = HoverWindow(id:binding.id,edge:binding.selectedEdge,screen:screen.0,frame:start,hidden:false,identity:target.recovery.identity,revealWidth:target.revealWidth)
                     if area.containsOpenArea(pointer) || area.containsTrigger(pointer) {
                         snapshot = area; snapshot?.automaticHideDeferred = true; throw WindowInterruption.superseded
                     }
@@ -1171,7 +1324,11 @@ final class WindowController {
                 self.records[binding.id] = target.recovery
                 do { try self.persist() } catch { target.recovery = beforeJournal; self.records[binding.id] = previousRecord; throw error }
                 phase = strategy == .minimize ? "minimize_or_restore":"edge_move"
-                do { try self.respectUserInteraction(); try checkHoverHide() } catch {
+                do {
+                    try self.respectUserInteraction()
+                    if hide { try self.checkLiveSize(target,expected:start.size) }
+                    try checkHoverHide()
+                } catch {
                     target.recovery = beforeJournal; self.records[binding.id] = previousRecord; try self.persist(); throw error
                 }
                 mutated = true; target.generation += 1
@@ -1207,7 +1364,7 @@ final class WindowController {
                         }
                     }
                     target.hidden = hide; target.hasShown = !hide
-                    snapshot = HoverWindow(id:binding.id,edge:binding.selectedEdge,screen:screen.0,frame:CGRect(origin:shown,size:stableSize),hidden:hide,manualHide:hide && source == "hotkey",pid:target.recovery.pid)
+                    snapshot = HoverWindow(id:binding.id,edge:binding.selectedEdge,screen:screen.0,frame:CGRect(origin:shown,size:stableSize),hidden:hide,manualHide:hide && source == "hotkey",identity:target.recovery.identity)
                     message = hide ? L("窗口已最小化，可从顶部唤回"):L("窗口已恢复至顶部")
                     output("window_toggle",["success":true,"bundle":binding.bundleID,"edge":binding.selectedEdge.rawValue,"hidden":hide,"backend":strategy.rawValue,"animation_mode":strategy.animationMode.rawValue,"duration_ms":(ProcessInfo.processInfo.systemUptime-began)*1000])
                     success = true
@@ -1220,6 +1377,9 @@ final class WindowController {
                 repeat {
                     try self.respectUserInteraction()
                     guard self.spaceEpoch() == currentEpoch else { throw PeekError.message(L("桌面已切换，已停止动画。")) }
+                    guard self.alive(target.recovery),axWindowNumber(target.element) == target.number else {
+                        throw PeekError.message(L("目标窗口身份已改变，已停止操作。"))
+                    }
                     let t = duration == 0 ? 1:min(1,(ProcessInfo.processInfo.systemUptime-began)/duration)
                     let eased = t*t*(3-2*t)
                     let point = CGPoint(x:start.minX+(destination.x-start.minX)*eased,y:start.minY+(destination.y-start.minY)*eased)
@@ -1228,6 +1388,9 @@ final class WindowController {
                 } while true
                 Thread.sleep(forTimeInterval:0.06)
                 try self.respectUserInteraction()
+                guard self.alive(target.recovery),axWindowNumber(target.element) == target.number else {
+                    throw PeekError.message(L("目标窗口身份已改变，已停止操作。"))
+                }
                 if let actual = axFrame(target.element),
                    abs(actual.width-stableSize.width)>1 || abs(actual.height-stableSize.height)>1 {
                     guard axResize(target.element,stableSize),axMove(target.element,destination) else {
@@ -1278,20 +1441,21 @@ final class WindowController {
                             target.recovery.original = later; target.generation += 1
                             self.records.removeValue(forKey:binding.id); try? self.persist()
                             DispatchQueue.main.async {
-                                let updated = HoverWindow(id:binding.id,edge:binding.selectedEdge,screen:screen.0,frame:later,hidden:false,pid:target.recovery.pid,revealWidth:target.revealWidth)
+                                let updated = HoverWindow(id:binding.id,edge:binding.selectedEdge,screen:screen.0,frame:later,hidden:false,identity:target.recovery.identity,revealWidth:target.revealWidth)
                                 self.onWindowState?(updated)
                                 self.onBindingStatus?(binding.id,L("检测到窗口位置变化，已同步状态；快捷键仍可使用。"),false)
                             }
                         }
                     }
                 }
-                snapshot = HoverWindow(id:binding.id,edge:binding.selectedEdge,screen:screen.0,frame:CGRect(origin:shown,size:stableSize),hidden:hide,manualHide:hide && source == "hotkey",pid:target.recovery.pid,revealWidth:target.revealWidth)
+                snapshot = HoverWindow(id:binding.id,edge:binding.selectedEdge,screen:screen.0,frame:CGRect(origin:shown,size:stableSize),hidden:hide,manualHide:hide && source == "hotkey",identity:target.recovery.identity,revealWidth:target.revealWidth)
                 message = hide ? L("窗口已收至{0}",binding.selectedEdge.title):L("窗口已展开")
                 if bottomTitleStrip && !near(final.origin,destination) {
                     message = L("已收到底部；目标应用限制了位置，实际露出 {0} 像素（设置为 {1}）。",Int(visibleStrip.height.rounded()),Int(animation.revealWidth))
                 }
-                output("window_toggle",["success":true,"bundle":binding.bundleID,"edge":binding.selectedEdge.rawValue,"hidden":hide,"x":final.minX,"y":final.minY,"width":final.width,"height":final.height,"source":source,"animation_ms":duration*1000,"duration_ms":(ProcessInfo.processInfo.systemUptime-began)*1000])
+                output("window_toggle",["success":true,"bundle":binding.bundleID,"edge":binding.selectedEdge.rawValue,"hidden":hide,"pid":target.recovery.pid,"window":target.number,"x":final.minX,"y":final.minY,"width":final.width,"height":final.height,"source":source,"animation_ms":duration*1000,"duration_ms":(ProcessInfo.processInfo.systemUptime-began)*1000])
                 success = true
+                }
                 }
                 }
                 // A visible window no longer needs crash recovery. Keeping its old
@@ -1304,6 +1468,9 @@ final class WindowController {
                     }
                     self.records.removeValue(forKey:binding.id); try self.persist()
                 }
+            } catch WindowInterruption.sizeMismatch {
+                self.windows[binding.id]?.inheritsHiddenState = false
+                output("request_skipped",["binding":binding.id.uuidString,"source":source,"reason":"hidden_size_mismatch"])
             } catch WindowInterruption.superseded {
                 if mutated,self.records[binding.id] != nil {
                     self.windows.removeValue(forKey:binding.id)
@@ -1333,7 +1500,8 @@ final class WindowController {
                         let aa = a.0.intersection(frame),bb = b.0.intersection(frame)
                         return (aa.isNull ? 0:aa.width*aa.height) < (bb.isNull ? 0:bb.width*bb.height)
                     }) {
-                        snapshot = HoverWindow(id:binding.id,edge:binding.selectedEdge,screen:screen.0,frame:frame,hidden:!visible,pid:target.recovery.pid,revealWidth:target.revealWidth)
+                        snapshot = HoverWindow(id:binding.id,edge:binding.selectedEdge,screen:screen.0,frame:frame,hidden:!visible,identity:target.recovery.identity,revealWidth:target.revealWidth)
+                        snapshot?.automaticHideDeferred = visible && source == "hover" && show == false && expectedWindow == target.recovery.identity
                     }
                 }
                 output("window_yielded_to_user",["binding":binding.id.uuidString,"source":source])
@@ -1367,9 +1535,17 @@ final class WindowController {
             }
             output("request_finished",["binding":binding.id.uuidString,"outcome":success ? "completed":(message.isEmpty ? "cancelled":"failed"),"stage":phase,"elapsed_ms":Int((ProcessInfo.processInfo.systemUptime-enqueued)*1000)])
             if success,let snapshot {
-                self.windows[binding.id]?.inheritsHiddenState = false
-                self.remember(snapshot)
+                if let target = self.windows[binding.id] {
+                    target.inheritsHiddenState = false
+                    if !snapshot.automaticHideDeferred,snapshot.identity != nil,snapshot.identity == target.recovery.identity,!target.hasManagedState {
+                        target.hasManagedState = true
+                        output("window_target_confirmed",["binding":binding.id.uuidString,"pid":target.recovery.pid,
+                            "window":target.number,"source":source])
+                    }
+                }
+                self.remember(snapshot,completedHide:snapshot.hidden)
             }
+            if success,source == "hover",show == true { snapshot?.completedHoverReveal = true }
             DispatchQueue.main.async {
                 self.busyIDs.remove(binding.id)
                 guard !self.detachedIDs.contains(binding.id) else { return }
@@ -1379,7 +1555,7 @@ final class WindowController {
                 let pendingReveal = self.pendingReveals.remove(binding.id) != nil
                 if success && !self.quitting {
                     if pendingToggle { self.toggle(binding) }
-                    else if pendingReveal && snapshot?.hidden == true { self.setVisible(true,binding:binding) }
+                    else if pendingReveal && snapshot?.hidden == true { self.setVisible(true,binding:binding,window:snapshot?.identity) }
                 }
             }
         }
@@ -1449,15 +1625,21 @@ final class WindowController {
         var owned = target.recovery.ownedFrame ?? target.tuckedOrigin.map { CGRect(origin:$0,size:target.recovery.original.size) }
         // Old edge journals omitted the tuck destination. Accept only an exact
         // reconstruction from an independently confirmed hidden anchor and binding.
-        if owned == nil,target.recovery.hideStrategy == .edgeMove,let anchor = anchors[id.uuidString],anchor.hidden == true,
+        if owned == nil,target.recovery.detachedRecoveryID == nil,target.recovery.hideStrategy == .edgeMove,let anchor = anchors[id.uuidString],anchor.hidden == true,
+           anchor.identity == nil || anchor.identity == target.recovery.identity,
            screens.contains(anchor.screen),sameSize(anchor.frame.size,target.recovery.original.size),
            let (edge,width) = DispatchQueue.main.sync(execute:{ bindingProvider?(id).map { ($0.selectedEdge,animationSettings.revealWidth) } }),edge != .top {
             owned = CGRect(origin:edge.hidden(anchor.frame,screen:anchor.screen,revealWidth:width),size:anchor.frame.size)
         }
         switch RecoveryGeometry.decide(actual:actual,owned:owned,screens:screens,onScreen:visible) {
         case .preserveVisible:
+            guard target.recovery.detachedRecoveryID == nil else { return true }
             if let screen = screens.max(by:{ $0.intersection(actual).recoveryArea < $1.intersection(actual).recoveryArea }) {
-                anchors[id.uuidString] = RecallAnchor(screen:screen,frame:actual,hidden:false)
+                let confirmed = isConfirmed(target.recovery)
+                if confirmed {
+                    anchors[id.uuidString] = RecallAnchor(screen:screen,frame:actual,hidden:false,identity:target.recovery.identity,
+                        confirmedForHide:true,lastHiddenSize:anchors[id.uuidString]?.lastHiddenSize.map { _ in actual.size })
+                }
                 if let data = try? JSONEncoder().encode(anchors) { anchorDefaults.set(data,forKey:"RecallAnchors.v1") }
             }
             skipInheritanceOnce.insert(id); output("recovery_user_layout_preserved",["binding":id.uuidString]); return true

@@ -45,7 +45,7 @@ final class RecoveryJournal {
         originalBytes = try bytes()
         if let data = originalBytes {
             for record in try JSONDecoder().decode([WindowRecovery].self,from:data) {
-                guard committed.updateValue(record,forKey:record.bindingID) == nil else { throw Issue.duplicateBinding }
+                guard committed.updateValue(record,forKey:record.journalID) == nil else { throw Issue.duplicateBinding }
             }
         }
         return committed
@@ -54,7 +54,7 @@ final class RecoveryJournal {
     func save(_ next: [UUID:WindowRecovery]) throws {
         guard committed != next else { return }
         try checkUnchanged()
-        let data = try JSONEncoder().encode(next.values.sorted { $0.bindingID.uuidString < $1.bindingID.uuidString })
+        let data = try JSONEncoder().encode(next.values.sorted { $0.journalID.uuidString < $1.journalID.uuidString })
         try data.write(to:url,options:.atomic)
         committed = next; originalBytes = data
     }

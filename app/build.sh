@@ -1,8 +1,8 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")"
-version=1.5.1
-build_number=66
+version=1.5.2
+build_number=71
 if [ "${RELEASE_TAG:-v$version}" != "v$version" ]; then
     echo "Release tag must match the app version: v$version" >&2
     exit 1

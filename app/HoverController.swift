@@ -47,7 +47,8 @@ struct HoverWindow {
     let frame: CGRect
     let hidden: Bool
     var manualHide: Bool = false
-    var pid: pid_t? = nil
+    var identity: WindowIdentity? = nil
+    var pid: pid_t? { identity?.pid }
     var revealWidth: CGFloat = 0
     var onCurrentSpace = true
     var observedAt = ProcessInfo.processInfo.systemUptime
@@ -55,6 +56,7 @@ struct HoverWindow {
     // A saved recovery can provide an explicit recall entry even when the
     // live visibility is unknown. Never treat this as confirmed hidden state.
     var recallPending = false
+    var completedHoverReveal = false
     var requiresRecall: Bool { hidden || recallPending }
     // Use the window's segment, not the whole display edge. Half-open spans
     // keep adjoining windows from sharing a trigger at their common boundary.
@@ -184,18 +186,23 @@ final class HoverController {
             tracker.outsideSince = nil; tracker.fired = false; tracker.entered = true
             trackers[window.id] = tracker
         }
-        let hoverRevealed = !window.requiresRecall && pendingReveals.remove(window.id) != nil
+        let hoverRevealed = window.completedHoverReveal && pendingReveals.remove(window.id) != nil
         if !interactionProvider(),!wasInteracting,window.observedAt >= geometryAfter,
            awaitingGeometry.remove(window.id) != nil {
             var tracker = HoverTracker(); tracker.update(hidden:window.requiresRecall)
-            tracker.entered = hoverRevealed
+            // Dragging a resize handle can leave the pointer outside the new frame.
+            let sameVisit = window.identity != nil && previous?.identity == window.identity &&
+                previous?.onCurrentSpace == window.onCurrentSpace &&
+                !window.requiresRecall && trackers[window.id]?.entered == true
+            tracker.entered = hoverRevealed || sameVisit
             tracker.rearm = window.requiresRecall && window.containsTrigger(mouseInAX())
             trackers[window.id] = tracker
             updateTimer(); return
         }
         // Geometry refreshes must not restart dwell timers or lose leave tracking.
         if !hoverRevealed,let previous, previous.hidden == window.hidden, previous.recallPending == window.recallPending, previous.edge == window.edge,
-           previous.screen == window.screen, previous.pid == window.pid, previous.onCurrentSpace == window.onCurrentSpace { return }
+           previous.screen == window.screen, previous.identity == window.identity,
+           previous.onCurrentSpace == window.onCurrentSpace { return }
         var tracker = HoverTracker(); tracker.update(hidden:window.requiresRecall)
         // A Hover reveal owns the leave gesture even if the pointer moves away
         // before the restored window can receive a sample inside its content.
