@@ -33,31 +33,60 @@ enum PeekMark {
         }
         return nil
     }
-    // Use the original large PNG for the sidebar. Extract its existing mark;
-    // the pale icon plate is masked out, with no redrawing of the artwork.
-    static func sidebarImage(size: NSSize) -> NSImage {
-        guard let url = resourceURL("AppIcon-1024","png"),let source = NSImage(contentsOf:url),
-              let cgImage = source.cgImage(forProposedRect:nil,context:nil,hints:nil),
-              let mark = cgImage.cropping(to:CGRect(x:128,y:192,width:800,height:640)),
-              let rgb = CGContext(data:nil,width:mark.width,height:mark.height,bitsPerComponent:8,bytesPerRow:0,
-                                  space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.noneSkipLast.rawValue) else {
-            return image(size:size)
+    // The sidebar uses two inks on a transparent background. Only the menu bar uses a template.
+    static func sidebarImage(size: NSSize,ink: NSColor,accent: NSColor) -> NSImage {
+        let result = NSImage(size:size)
+        result.accessibilityDescription = "Peek"
+        if let mark = sidebarMark(ink:ink,accent:accent) {
+            // Render the source independently at each backing scale. This keeps
+            // AppKit from reducing an 800px mask directly into a small layer.
+            for scale in [1,2] {
+                let width = Int(size.width)*scale, height = Int(size.height)*scale
+                guard let context = bitmap(width:width,height:height) else { continue }
+                let fit = min(CGFloat(width)/CGFloat(mark.width),CGFloat(height)/CGFloat(mark.height))
+                let w = CGFloat(mark.width)*fit, h = CGFloat(mark.height)*fit
+                context.interpolationQuality = .high
+                context.draw(mark,in:CGRect(x:(CGFloat(width)-w)/2,y:(CGFloat(height)-h)/2,width:w,height:h))
+                guard let image = context.makeImage() else { continue }
+                let rep = NSBitmapImageRep(cgImage:image)
+                rep.size = size
+                result.addRepresentation(rep)
+            }
         }
-        let rect = CGRect(x:0,y:0,width:mark.width,height:mark.height)
-        rgb.draw(mark,in:rect)
-        guard let masked = rgb.makeImage()?.copy(maskingColorComponents:[190,255,190,255,190,255]),
-              let rgba = CGContext(data:nil,width:mark.width,height:mark.height,bitsPerComponent:8,bytesPerRow:0,
-                                   space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue) else {
-            return image(size:size)
+        if !result.representations.isEmpty { return result }
+        return NSImage(size:size,flipped:false) { rect in
+            draw(in:rect,ink:ink,pupil:accent)
+            return true
         }
-        rgba.draw(masked,in:rect)
-        guard let transparent = rgba.makeImage() else { return image(size:size) }
-        let scale = min(size.width/CGFloat(mark.width),size.height/CGFloat(mark.height))
-        let result = NSImage(cgImage:transparent,size:NSSize(width:CGFloat(mark.width)*scale,height:CGFloat(mark.height)*scale))
-        result.isTemplate = true; result.accessibilityDescription = "Peek"
-        return result
     }
-    static func image(size: NSSize = NSSize(width:27,height:20),template: Bool = true) -> NSImage {
+    private static func bitmap(width: Int,height: Int) -> CGContext? {
+        CGContext(data:nil,width:width,height:height,bitsPerComponent:8,bytesPerRow:width*4,
+                  space:CGColorSpace(name:CGColorSpace.sRGB)!,
+                  bitmapInfo:CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue)
+    }
+    private static func sidebarMark(ink: NSColor,accent: NSColor) -> CGImage? {
+        guard let url = resourceURL("AppIcon-1024","png"),let source = NSImage(contentsOf:url),
+              let image = source.cgImage(forProposedRect:nil,context:nil,hints:nil),
+              let crop = image.cropping(to:CGRect(x:128,y:192,width:800,height:640)),
+              let context = bitmap(width:crop.width,height:crop.height),let data = context.data else { return nil }
+        context.draw(crop,in:CGRect(x:0,y:0,width:crop.width,height:crop.height))
+
+        // In the source, the letters are dark (G ≈ 48), the green strokes
+        // have G − R ≈ 102, and the plate is nearly white. Recover fractional
+        // coverage for both inks before scaling, without the plate's pale fringe.
+        let pixels = data.assumingMemoryBound(to:SIMD4<UInt8>.self)
+        let light = SIMD4<Double>(ink.redComponent,ink.greenComponent,ink.blueComponent,1)
+        let green = SIMD4<Double>(accent.redComponent,accent.greenComponent,accent.blueComponent,1)
+        for i in 0..<(crop.width*crop.height) {
+            let r = Double(pixels[i].x),g = Double(pixels[i].y)
+            let stroke = min(1,max(0,(g-r-18)/80))
+            let letter = min(1-stroke,max(0,(205-g)/150))
+            let rgba = (letter*light + stroke*green)*255
+            pixels[i] = SIMD4<UInt8>(rgba.rounded(.toNearestOrEven))
+        }
+        return context.makeImage()
+    }
+    static func image(size: NSSize = NSSize(width:22,height:22),template: Bool = true) -> NSImage {
         if let url = resourceURL("MenuBarIcon-64","png"),let image = NSImage(contentsOf:url) {
             image.size = size
             image.isTemplate = template

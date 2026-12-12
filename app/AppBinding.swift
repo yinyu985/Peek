@@ -52,6 +52,10 @@ enum WindowEdge: String, Codable, CaseIterable {
         return point
     }
 }
+enum BindingStatusKind {
+    case normal, notice, error
+}
+
 enum BindingTrigger: CaseIterable {
     case hover, keyboard, both
 
@@ -133,7 +137,8 @@ enum AppLaunchTrigger: String, Codable, CaseIterable {
     }
 
     func allows(_ source: String) -> Bool {
-        (self == .shortcut && source == "hotkey") || (self == .hover && source == "hover")
+        // Selecting an app in Peek's menu is an explicit open command.
+        source == "menu" || (self == .shortcut && source == "hotkey") || (self == .hover && source == "hover")
     }
 }
 
@@ -198,7 +203,6 @@ final class BindingStore {
     private let hoverKey = "HoverSettings.v1"
     private let menuBarKey = "MenuBarIconVisible.v1"
     private(set) var menuBarIconVisible = true
-    private(set) var pendingRemoval: (binding: AppBinding,index: Int,expires: Date)?
     private var bindingError: String?
     private var hoverError: String?
     var loadError: String? { bindingError ?? hoverError }
@@ -271,20 +275,8 @@ final class BindingStore {
         defaults.set(visible,forKey:menuBarKey); menuBarIconVisible = visible
     }
     func remove(_ id: UUID) throws {
-        guard let index = bindings.firstIndex(where:{$0.id == id}) else { return }
-        let binding = bindings[index]
+        guard bindings.contains(where:{$0.id == id}) else { return }
         try save(bindings.filter{$0.id != id})
-        pendingRemoval = (binding,index,Date().addingTimeInterval(8)); output("binding_removed",["binding":id.uuidString])
-    }
-    @discardableResult func undoRemoval() throws -> UUID? {
-        guard let pending = pendingRemoval,pending.expires > Date() else { pendingRemoval = nil; return nil }
-        guard !bindings.contains(where:{$0.bundleID == pending.binding.bundleID}) else {
-            throw PeekError.message(L("此应用已重新添加，无法撤销删除。"))
-        }
-        if let shortcut = pending.binding.shortcut,bindings.contains(where:{$0.shortcut?.matches(shortcut) == true}) {
-            throw PeekError.message(L("原快捷键已被其他绑定使用，无法撤销删除。"))
-        }
-        var next = bindings; next.insert(pending.binding,at:min(pending.index,next.count))
-        try save(next); pendingRemoval = nil; output("binding_removal_undone",["binding":pending.binding.id.uuidString]); return pending.binding.id
+        output("binding_removed",["binding":id.uuidString])
     }
 }

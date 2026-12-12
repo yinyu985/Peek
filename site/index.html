@@ -1,40 +1,181 @@
 <!doctype html>
 <html lang="zh-CN">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="description" content="Peek 是 macOS 窗口收放工具。用快捷键把窗口收进屏幕边缘，鼠标移回边缘即可展开。">
-<title>Peek — 把窗口收进屏幕边缘</title>
-<link rel="icon" href="assets/icon.png">
-<link rel="stylesheet" href="style.css">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Peek — 把窗口收进屏幕边缘</title>
+  <meta name="description" content="Peek 是 macOS 窗口收放工具。为每个应用选择屏幕边缘，用鼠标悬停或自定义快捷键收放窗口。支持 Apple Silicon 和 Intel Mac。">
+  <meta name="theme-color" content="#f9fcfa">
+  <link rel="icon" href="assets/icon.png">
+  <link rel="stylesheet" href="style.css">
+  <script defer src="demo.js"></script>
 </head>
-<body>
-<header class="shell mast"><a class="brand" href="./"><img src="assets/icon.png" alt="" width="38" height="38">Peek</a><nav aria-label="页面导航"><a href="#install">安装说明</a><a href="https://github.com/yinyu985/Peek">GitHub ↗</a></nav></header>
-<main>
-  <section class="shell hero" aria-labelledby="title">
-    <div class="hero-copy"><div><p class="label">适用于 macOS 的窗口工具</p><h1 id="title">把窗口收进<span>屏幕边缘。</span></h1></div><div class="pitch"><p>按快捷键收起暂时不用的窗口，也可以只用鼠标悬停。想用时，再按一次，或把鼠标移回屏幕边缘。</p><a class="button" href="https://github.com/yinyu985/Peek/releases/latest">下载 Peek <span aria-hidden="true">↗</span></a><p class="platform">macOS 13+ · Apple Silicon / Intel</p></div></div>
-    <figure class="demo" aria-labelledby="demo-caption">
-      <div class="stage">
-        <img class="window" src="assets/applications.png" width="1200" height="680" alt="Peek 的真实设置界面：为不同应用设置隐藏位置、触发方式与快捷键。" fetchpriority="high">
-        <span class="edge" aria-hidden="true"></span>
-        <kbd class="demo-key" aria-hidden="true">⌘ N</kbd>
-        <svg class="pointer" aria-hidden="true" width="25" height="29" viewBox="0 0 25 29"><path d="M3 2v22l6-5 5 8 4-2-5-8 9-1z" fill="#f4f7ff" stroke="#121a2b" stroke-width="2" stroke-linejoin="round"/></svg>
+<body id="top">
+  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="external" viewBox="0 0 24 24"><path d="M6 18 18 6M6 6h12v12"/></symbol>
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></symbol>
+    <symbol id="github" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M12 .7a11.6 11.6 0 0 0-3.67 22.6c.58.1.8-.25.8-.56v-2.2c-3.24.7-3.93-1.36-3.93-1.36-.53-1.34-1.3-1.7-1.3-1.7-1.05-.72.08-.71.08-.71 1.17.08 1.78 1.2 1.78 1.2 1.04 1.78 2.72 1.27 3.39.97.1-.75.4-1.26.74-1.55-2.58-.29-5.29-1.29-5.29-5.74 0-1.27.45-2.3 1.19-3.12-.12-.29-.52-1.47.11-3.07 0 0 .98-.31 3.2 1.19A11 11 0 0 1 12 6.27c.99 0 1.97.13 2.91.39 2.22-1.5 3.2-1.19 3.2-1.19.63 1.6.23 2.78.11 3.07.74.82 1.19 1.85 1.19 3.12 0 4.46-2.72 5.44-5.31 5.73.42.36.79 1.07.79 2.16v3.19c0 .31.21.67.8.56A11.6 11.6 0 0 0 12 .7Z"/></symbol>
+    <symbol id="apple" viewBox="0 0 24 24"><path stroke="none" fill="currentColor" d="M17.1 1c.05 1.3-.47 2.64-1.3 3.57-.87 1.01-2.26 1.79-3.6 1.68-.15-1.26.49-2.66 1.27-3.52C14.33 1.77 15.83 1.09 17.1 1ZM21 17.18c-.51 1.35-2.43 5.7-4.82 5.7-1.33 0-2.03-.82-3.76-.82-1.68 0-2.56.82-3.77.86C6.17 23 3 17.28 3 12.95c0-4.1 2.68-6.28 5.35-6.28 1.48 0 2.9.94 3.85.94.9 0 2.63-1.12 4.42-1.01.75.03 2.89.28 4.26 2.31-3.63 2.12-3.09 6.9.12 8.27Z"/></symbol>
+    <symbol id="apps" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
+    <symbol id="tune" viewBox="0 0 24 24"><path d="M3 7h9m6 0h3M3 17h3m6 0h9"/><circle cx="15" cy="7" r="3"/><circle cx="9" cy="17" r="3"/></symbol>
+    <symbol id="desktop" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M8 21h8m-4-3v3"/></symbol>
+    <symbol id="edge" viewBox="0 0 40 34"><rect x="1" y="3" width="38" height="28" rx="5" stroke-opacity=".6"/><path d="M33 9v16M9 17h16m-6-6 6 6-6 6"/></symbol>
+    <symbol id="vertical" viewBox="0 0 40 34"><rect x="1" y="3" width="38" height="28" rx="5" stroke-opacity=".6"/><path d="M9 26h22M20 8v13m-5-5 5 5 5-5"/></symbol>
+  </svg>
+  <div class="cover">
+    <header class="wrap">
+      <a class="brand" href="#top"><img src="assets/icon.png" width="42" height="42" alt="">Peek</a>
+      <nav aria-label="主导航">
+        <a href="#features">应用设置</a><a href="#install">安装指南</a><a href="#faq">常见问题</a>
+      </nav>
+      <a class="repo" href="https://github.com/yinyu985/Peek"><svg><use href="#github"/></svg>GitHub<svg><use href="#external"/></svg></a>
+    </header>
+    <section class="wrap hero" aria-labelledby="title">
+      <div class="intro">
+        <h1 id="title">把窗口收进<br><em>屏幕边缘<svg viewBox="0 0 43 41" aria-hidden="true"><path d="M6 19 12 4M20 30l17-7"/></svg></em></h1>
+        <p>移开鼠标自动收起，悬停在边缘展开。<br>也可以给每个应用设置收放快捷键。</p>
+        <a class="download" href="https://github.com/yinyu985/Peek/releases/latest"><svg><use href="#apple"/></svg>下载 macOS 版</a>
+        <p class="system">macOS 13+ <span>·</span> Apple Silicon / Intel</p>
       </div>
-      <figcaption class="demo-caption" id="demo-caption"><span><b>01</b> 按快捷键，窗口收进边缘。</span><span><b>02</b> 悬停边缘展开，移开后自动收起。</span></figcaption>
-    </figure>
-  </section>
-  <section class="shell details" aria-labelledby="behavior-title">
-    <figure><img src="assets/behavior.png" width="1200" height="680" loading="lazy" alt="Peek 设置实拍：调整窗口露出宽度、悬停触发和收放时间。"></figure>
-    <div><p class="label">按应用设置</p><h2 id="behavior-title">同一块屏幕，<br>各有各的位置。</h2><ul><li>给每个应用设置隐藏位置、触发方式和快捷键。</li><li>调整窗口露出多少、悬停多久才展开。</li><li>只想用鼠标？把触发方式设为“仅悬停”，不用快捷键。</li></ul></div>
-  </section>
-  <section class="shell install" id="install">
-    <div><p class="label">首次使用</p><h2>下载 DMG，拖进应用程序。</h2><p>M 系列 Mac 选 <code>arm64</code>，Intel Mac 选 <code>x86_64</code>。首次运行时，需要在系统设置中给 Peek 授予辅助功能权限，才能移动窗口。</p><p>Peek 尚未经过 Apple 公证。若 macOS 拦截，请确认安装包来自 GitHub Releases，再按安装说明操作。</p></div>
-    <div class="actions"><a class="button" href="https://github.com/yinyu985/Peek/releases/latest">下载最新版 ↗</a><a href="https://github.com/yinyu985/Peek#安装">查看完整安装说明 ↗</a></div>
-  </section>
-</main>
-<footer class="shell foot"><span>Peek · macOS 窗口收放工具</span><a href="https://github.com/yinyu985/Peek/issues">反馈问题 ↗</a></footer>
-<script src="demo.js" defer></script>
-<script async src="https://www.googletagmanager.com/gtag/js?id=G-BVE9KC0KDJ"></script>
+
+      <figure class="demo" data-edge="left" aria-label="备忘录收放演示。左侧示例用 Control、Option 和 N 组合键收起和展开，其余三段演示鼠标移出收起、边缘悬停展开。">
+        <div class="display" aria-hidden="true">
+          <div class="screen">
+            <div class="menubar">
+              <svg><use href="#apple"/></svg><b>备忘录</b><span>文件</span><span>编辑</span><span>格式</span><span>显示</span><span>窗口</span><span>帮助</span>
+              <img src="assets/menu-icon.png" alt="">
+              <svg class="battery" viewBox="0 0 29 14">
+                <rect x=".65" y=".65" width="24" height="12.7" rx="3.5" stroke-width="1.3" opacity=".58"/>
+                <path fill="currentColor" stroke="none" opacity=".62" d="M26.3 4.2c2.8.7 2.8 4.9 0 5.6Z"/>
+                <rect x="2.3" y="2.3" width="17.6" height="9.4" rx="1.8" fill="currentColor" stroke="none"/>
+              </svg>
+              <svg class="wifi" viewBox="0 0 24 18">
+                <path fill="currentColor" stroke="none" d="M.6 5a16.35 16.35 0 0 1 22.8 0L21 7.5a12.9 12.9 0 0 0-18 0Zm3.8 4a10.93 10.93 0 0 1 15.2 0l-2.4 2.5a7.5 7.5 0 0 0-10.4 0Zm3.8 4a5.52 5.52 0 0 1 7.6 0l-3.3 3.6q-.5.55-1 0Z"/>
+              </svg>
+              <svg viewBox="0 0 20 20"><circle cx="8" cy="8" r="6"/><path d="m12.5 12.5 5 5"/></svg>
+              <svg class="control" viewBox="0 0 20 20">
+                <rect x="1" y="1" width="18" height="7.5" rx="3.75" fill="currentColor" stroke="none"/>
+                <circle cx="5" cy="4.75" r="2.1" fill="#556677" stroke="none"/>
+                <rect x="1.8" y="12" width="16.4" height="6.2" rx="3.1" stroke-width="1.55"/>
+                <circle cx="14.8" cy="15" r="1.85" fill="currentColor" stroke="none"/>
+              </svg>
+              <time>6月12日 周五 10:24</time>
+            </div>
+            <div class="files"><span>工作</span><span>旅行照片</span></div>
+            <div class="note">
+              <div class="sidebar">
+                <div class="sidebar-tools">
+                  <i class="lights"></i>
+                  <svg viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="M10 4v16M5.5 8h1M5.5 11h1M5.5 14h1"/></svg>
+                </div>
+                <strong>今天</strong>
+                <div>周末徒步计划<small>10:24　出发前准备</small></div>
+                <div>灵感收集<small>09:36　新的想法</small></div>
+                <strong>过去 7 天</strong>
+                <div>读书清单<small>周三　山野手记</small></div>
+                <div>旅行照片<small>周一　整理相册</small></div>
+              </div>
+              <div class="paper">
+                <div class="tools">
+                  <svg viewBox="0 0 24 24"><path d="M13 4H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-8M10 11l9-9 3 3-9 9-4 1Z"/></svg>
+                  <span>Aa</span>
+                  <svg viewBox="0 0 24 24"><circle cx="5" cy="6" r="3"/><circle cx="5" cy="17" r="3"/><path d="M12 6h10M12 17h10"/></svg>
+                  <svg viewBox="0 0 24 24"><path d="M8 10H4v12h16V10h-4M12 15V2M7 7l5-5 5 5"/></svg>
+                  <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M7 12h.1m4.9 0h.1m4.9 0h.1" stroke-width="2.6"/></svg>
+                </div>
+                <time>2026年6月12日 10:24</time>
+                <b>周末徒步计划</b>
+                <span>出发前准备</span>
+                <div class="done">下载离线地图</div>
+                <div class="done">给相机充电</div>
+                <div>带上水和午餐</div>
+                <div>查看山顶天气</div>
+                <div>装好轻便雨衣</div>
+              </div>
+            </div>
+            <div class="dock">
+              <img src="assets/desktop/finder.png" alt="">
+              <img src="assets/desktop/safari.png" alt="">
+              <img src="assets/desktop/messages.png" alt="">
+              <img src="assets/desktop/mail.png" alt="">
+              <img src="assets/desktop/maps.png" alt="">
+              <img src="assets/desktop/photos.png" alt="">
+              <img src="assets/desktop/reminders.png" alt="">
+              <img src="assets/desktop/notes.png" alt="">
+              <img src="assets/desktop/music.png" alt="">
+              <img src="assets/desktop/app-store.png" alt="">
+              <img src="assets/desktop/settings.png" alt="">
+              <i></i>
+              <img src="assets/desktop/folder.png" alt="">
+              <img src="assets/desktop/trash.png" alt="">
+            </div>
+            <div class="shortcut">
+              <span>快捷键示例</span><kbd>⌃</kbd><kbd>⌥</kbd><kbd>N</kbd>
+            </div>
+          </div>
+          <svg class="cursor" viewBox="0 0 32 39"><path d="M2 2v30l8-8 6 13 7-3-6-13h12Z" fill="#131a1c" stroke="white" stroke-width="2"/></svg>
+        </div>
+        <figcaption>
+          <span data-side="left" aria-current="true"><svg><use href="#edge"/></svg>左侧收放</span>
+          <span data-side="right"><svg><use href="#edge"/></svg>右侧收放</span>
+          <span data-side="bottom"><svg><use href="#vertical"/></svg>底部收放</span>
+          <span data-side="top"><svg><use href="#vertical"/></svg>顶部最小化</span>
+        </figcaption>
+      </figure>
+    </section>
+  </div>
+  <main>
+    <section class="wrap tour" id="features" aria-labelledby="features-title">
+      <div class="choices">
+        <h2 id="features-title">按应用设置收放方式</h2>
+        <details name="tour" open>
+          <summary><svg><use href="#apps"/></svg>应用位置和快捷键</summary>
+          <p>把浏览器放在右侧，备忘录放在左侧。每个应用都能单独选「仅悬停」「仅快捷键」或「两者皆可」。</p>
+          <a href="assets/applications.png"><img src="assets/applications.png" width="1200" height="680" loading="lazy" alt="放大查看应用页的示例配置"></a>
+        </details>
+        <details name="tour">
+          <summary><svg><use href="#tune"/></svg>露出宽度和收放速度</summary>
+          <p>窗口收起后，默认在边缘露出 8 像素。经常不小心碰到边缘？调长「停留后展开」的时间，鼠标经过时就不会立刻弹出窗口。</p>
+          <a href="assets/behavior.png"><img src="assets/behavior.png" width="1200" height="680" loading="lazy" alt="放大查看收放页的露出宽度、延迟和动画时长"></a>
+        </details>
+        <details name="tour">
+          <summary><svg><use href="#desktop"/></svg>顶部收放和桌面切换</summary>
+          <p>在「通用」里开启顶部收放，可以最小化一个窗口，也可以隐藏整个应用。如果只想在当前桌面操作，关闭「允许切换桌面」。</p>
+          <a href="assets/general.png"><img src="assets/general.png" width="1200" height="680" loading="lazy" alt="放大查看通用页开启顶部收放后的示例配置"></a>
+        </details>
+      </div>
+    </section>
+    <div class="wrap support">
+      <section id="install">
+        <h2>安装指南</h2>
+        <ol>
+          <li><h3>按芯片选择 DMG</h3><p>在<a href="https://github.com/yinyu985/Peek/releases/latest">最新版下载页</a>，Apple 芯片选 <code>arm64</code>，Intel 芯片选 <code>x86_64</code>。不确定时，打开苹果菜单里的「关于本机」。</p></li>
+          <li><h3>拖入「应用程序」</h3><p>打开 DMG，把 Peek 拖到旁边的「应用程序」文件夹，再从那里打开 Peek。</p></li>
+          <li><h3>允许窗口控制</h3><p>点击「开启窗口控制」，在「系统设置 → 隐私与安全性 → 辅助功能」中允许 Peek。回到「应用」页，点「新增应用」试试。</p></li>
+        </ol>
+        <a class="guide" href="https://github.com/yinyu985/Peek#安装">查看完整安装说明<svg><use href="#external"/></svg></a>
+      </section>
+      <section id="faq">
+        <h2>常见问题</h2>
+        <details><summary>macOS 阻止打开怎么办？</summary><p>Peek 尚未经过 Apple 公证。先确认安装包来自本项目的 GitHub Releases。确认信任后，在「系统设置 → 隐私与安全性」找到 Peek，点击「仍要打开」。</p></details>
+        <details><summary>不用快捷键也能收放吗？</summary><p>可以。开启「自动收放」，把应用设为「仅悬停」。鼠标先移入窗口，再移出就会收起。移回窗口所在的边缘区段即可展开。</p></details>
+        <details><summary>同一侧能放多个窗口吗？</summary><p>可以把不同应用放在同一侧。Peek 按窗口所在的区段响应，每次悬停只展开一个窗口。每个应用只能绑定一个窗口。</p></details>
+        <details><summary>关掉设置窗口后，Peek 还在运行吗？</summary><p>还在。快捷键和悬停照常工作。需要调整设置时，从菜单栏选择「打开 Peek」，或在 Finder 中再次打开 Peek。</p></details>
+        <details><summary>如何更新 Peek？</summary><p>在「关于」里检查更新，或从<a href="https://github.com/yinyu985/Peek/releases/latest">发布页</a>下载新版。先退出旧版，让窗口恢复，再把新版拖入「应用程序」并选择替换。</p></details>
+      </section>
+    </div>
+  </main>
+  <dialog id="viewer" aria-label="Peek 设置截图">
+    <button type="button" aria-label="关闭大图" autofocus>×</button>
+    <img alt="">
+  </dialog>
+  <footer class="wrap">
+    <a class="brand" href="#top"><img src="assets/icon.png" alt="" width="32" height="32">Peek</a>
+    <a href="https://github.com/yinyu985/Peek">源代码</a>
+    <a href="https://github.com/yinyu985/Peek/issues">反馈问题</a>
+    <a href="#top" class="top" aria-label="回到顶部"><svg><use href="#arrow"/></svg></a>
+  </footer>
+  <script async src="https://www.googletagmanager.com/gtag/js?id=G-BVE9KC0KDJ"></script>
 <script>window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments)}gtag('js',new Date());gtag('config','G-BVE9KC0KDJ');</script>
 </body>
 </html>

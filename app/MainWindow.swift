@@ -13,15 +13,31 @@ private func label(_ value: String,_ size: CGFloat = 13,_ weight: NSFont.Weight 
 }
 // A shared neutral palette for the title bar, sidebar, and content.
 private enum Ink {
-    static let base = NSColor(srgbRed:0.086,green:0.094,blue:0.110,alpha:1)
-    static let sidebar = NSColor(srgbRed:0.110,green:0.120,blue:0.139,alpha:1)
-    static let rule = NSColor(srgbRed:0.173,green:0.184,blue:0.204,alpha:1)
-    static let accent = NSColor(srgbRed:0.478,green:0.654,blue:1,alpha:1)
-    static let accentText = NSColor(srgbRed:0.655,green:0.765,blue:1,alpha:1)
-    static let hi = NSColor(srgbRed:0.902,green:0.925,blue:0.973,alpha:1)
-    static let mid = NSColor(srgbRed:0.92,green:0.947,blue:1,alpha:0.62)
-    static let low = NSColor(srgbRed:0.92,green:0.947,blue:1,alpha:0.34)
-    static func controlBorder(enabled: Bool) -> NSColor { accent.withAlphaComponent(enabled ? 0.40:0.22) }
+    static func isDark(_ appearance: NSAppearance) -> Bool {
+        appearance.bestMatch(from:[.aqua,.darkAqua]) == .darkAqua
+    }
+    private static func adaptive(_ light: NSColor,_ dark: NSColor) -> NSColor {
+        NSColor(name:nil) { isDark($0) ? dark:light }
+    }
+    static let base = adaptive(.white,.black)
+    static let popup = adaptive(.white,NSColor(srgbRed:0.110,green:0.120,blue:0.139,alpha:1))
+    static let rule = adaptive(NSColor(white:0.86,alpha:1),NSColor(srgbRed:0.173,green:0.184,blue:0.204,alpha:1))
+    // Preserve the icon green on the mark and switch. Small text needs more contrast on white.
+    static let green = NSColor(srgbRed:103/255,green:205/255,blue:137/255,alpha:1)
+    static let accent = adaptive(NSColor(srgbRed:0.025,green:0.420,blue:0.226,alpha:1),green)
+    static let darkInk = NSColor(srgbRed:0.125,green:0.153,blue:0.184,alpha:1)
+    static let lightInk = NSColor(srgbRed:0.902,green:0.925,blue:0.973,alpha:1)
+    static let hi = adaptive(darkInk,lightInk)
+    static let mid = adaptive(darkInk.withAlphaComponent(0.79),lightInk.withAlphaComponent(0.65))
+    static let low = adaptive(darkInk.withAlphaComponent(0.43),lightInk.withAlphaComponent(0.34))
+    static let columnTitle = adaptive(darkInk.withAlphaComponent(0.72),lightInk.withAlphaComponent(0.54))
+    static let danger = adaptive(NSColor(srgbRed:0.74,green:0.12,blue:0.16,alpha:1),NSColor(srgbRed:1,green:0.60,blue:0.60,alpha:1))
+    static let switchOff = adaptive(NSColor(white:0.66,alpha:1),NSColor(srgbRed:0.412,green:0.431,blue:0.471,alpha:1))
+    static let shade = adaptive(.black,.white)
+    static func controlBorder(enabled: Bool) -> NSColor { shade.withAlphaComponent(enabled ? 0.16:0.08) }
+    static func controlFill(enabled: Bool,hovered: Bool = false,pressed: Bool = false) -> NSColor {
+        shade.withAlphaComponent(!enabled ? 0.02:pressed ? 0.13:hovered ? 0.09:0.05)
+    }
 }
 private func drawKeyboardFocus(_ control: NSControl,color: NSColor = Ink.accent,lineWidth: CGFloat = 2) {
     guard (control.window as? SettingsWindow)?.showsKeyboardFocus == true,
@@ -29,6 +45,30 @@ private func drawKeyboardFocus(_ control: NSControl,color: NSColor = Ink.accent,
           control.window?.firstResponder === control else { return }
     let ring = NSBezierPath(roundedRect:control.bounds.insetBy(dx:1.5,dy:1.5),xRadius:5,yRadius:5)
     color.setStroke(); ring.lineWidth = lineWidth; ring.stroke()
+}
+// NSButton supplies switch state, accessibility and keyboard handling.
+// Only the track and thumb are custom, independent of the key window and system accent.
+private final class MiniSwitch: NSButton {
+    override init(frame: NSRect) {
+        super.init(frame:frame)
+        setButtonType(.switch)
+        title = ""; isBordered = false; focusRingType = .none
+        setAccessibilityRole(.checkBox)
+    }
+    override func accessibilityValue() -> Any? { state.rawValue }
+    required init?(coder: NSCoder) { nil }
+    override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsets(top:0,left:0,bottom:0,right:0) }
+    override var intrinsicContentSize: NSSize { NSSize(width:38,height:22) }
+    override func draw(_ dirtyRect: NSRect) {
+        let track = NSRect(x:bounds.maxX-29,y:bounds.midY-7.5,width:26,height:15)
+        let on = state == .on
+        let opacity: CGFloat = !isEnabled ? 0.45 : isHighlighted ? 0.78 : 1
+        (on ? Ink.green : Ink.switchOff).withAlphaComponent(opacity).setFill()
+        NSBezierPath(roundedRect:track,xRadius:7.5,yRadius:7.5).fill()
+        NSColor.white.withAlphaComponent(opacity).setFill()
+        NSBezierPath(ovalIn:NSRect(x:on ? track.maxX-13:track.minX+2,y:track.minY+2,width:11,height:11)).fill()
+        drawKeyboardFocus(self)
+    }
 }
 private final class NumericTextField: NSTextField {
     override func becomeFirstResponder() -> Bool {
@@ -39,19 +79,21 @@ private final class NumericTextField: NSTextField {
     }
 }
 private enum Layout {
+    static let settingsControlHeight: CGFloat = 24
+    static let bindingControlHeight: CGFloat = 26
     static let rowHeight: CGFloat = 30
     static let rowSpacing: CGFloat = 2
     static let cardInset: CGFloat = 8
     static let pageInset: CGFloat = 12
     static let headerHeight: CGFloat = 28
 }
-// These columns fill a 428pt card, including its 10pt side insets.
+// These columns fill a 428pt card, including its side insets.
 // Keep slots even when their content is empty or hidden.
 private enum ApplicationRowLayout {
-    static let widths: [CGFloat] = [24,100,72,84,66,14,14]
-    static let gaps: [CGFloat] = [8,6,6,6,4,4]
+    static let widths: [CGFloat] = [24,114,72,84,66,24]
+    static let gaps: [CGFloat] = [6,6,6,6,4]
     static let inset: CGFloat = 10
-    static let trailingInset: CGFloat = 10
+    static let trailingInset: CGFloat = 6
 }
 // Column captions for the app list. Each caption aligns to the text inside its
 // control, not to the control frame, so the label sits over what it names.
@@ -71,13 +113,13 @@ private final class ApplicationColumnHeader: NSView {
     }
     override func draw(_ dirtyRect: NSRect) {
         let font = NSFont.systemFont(ofSize:11,weight:.medium)
-        let attrs: [NSAttributedString.Key:Any] = [.font:font,.foregroundColor:Ink.low]
+        let attrs: [NSAttributedString.Key:Any] = [.font:font,.foregroundColor:Ink.columnTitle]
         let height = ("Ag" as NSString).size(withAttributes:attrs).height
         for caption in captions {
             let column = leading(caption.column)
             let width = ApplicationRowLayout.widths[caption.column]
             let text = caption.title as NSString
-            let x = caption.centered ? column+(width-text.size(withAttributes:attrs).width)/2:column+PickerLayout.inset
+            let x = caption.centered ? column+(width-text.size(withAttributes:attrs).width)/2:column+PickerLayout.inset(for:width)
             text.draw(in:NSRect(x:x,y:bounds.midY-height/2,width:width,height:height),withAttributes:attrs)
         }
     }
@@ -87,8 +129,70 @@ private final class ApplicationColumnHeader: NSView {
 private final class ApplicationNameField: NSTextField {
     override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsets(top:0,left:0,bottom:0,right:0) }
 }
-private final class ApplicationStatusButton: NSButton {
+// A transparent button covers the icon, name and card margins. The controls
+// above it keep their own mouse and keyboard actions.
+private final class IssueBorder: NSButton {
+    var isCurrent = false {
+        didSet { if isCurrent != oldValue { needsDisplay = true } }
+    }
     override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsets(top:0,left:0,bottom:0,right:0) }
+    override func draw(_ dirtyRect: NSRect) {
+        let width: CGFloat = isCurrent ? 1.5:1
+        let path = NSBezierPath(roundedRect:bounds.insetBy(dx:width/2,dy:width/2),xRadius:7,yRadius:7)
+        Ink.danger.withAlphaComponent(isCurrent ? 1:0.68).setStroke()
+        path.lineWidth = width; path.stroke()
+        drawKeyboardFocus(self,color:Ink.danger)
+    }
+}
+private final class IssueFooter: NSView {
+    private let message = NSTextField(wrappingLabelWithString:"")
+    private lazy var collapsed = heightAnchor.constraint(equalToConstant:0)
+    private lazy var expanded = [
+        heightAnchor.constraint(greaterThanOrEqualToConstant:32),
+        heightAnchor.constraint(equalTo:message.heightAnchor,constant:14)
+    ]
+    var onDetails: ((String,NSView)->Void)?
+
+    override init(frame: NSRect) {
+        super.init(frame:frame)
+        translatesAutoresizingMaskIntoConstraints = false
+        isHidden = true
+        let rule = NSBox(); rule.boxType = .separator
+        message.font = .systemFont(ofSize:11); message.textColor = Ink.danger
+        message.maximumNumberOfLines = 2; message.cell?.truncatesLastVisibleLine = true
+        message.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
+        message.setContentHuggingPriority(.defaultLow,for:.horizontal)
+        message.addGestureRecognizer(NSClickGestureRecognizer(target:self,action:#selector(showDetails)))
+        message.setAccessibilityCustomActions([NSAccessibilityCustomAction(name:L("查看详情")) { [weak self] in
+            self?.showDetails()
+            return true
+        }])
+        for view in [rule,message] { view.translatesAutoresizingMaskIntoConstraints = false; addSubview(view) }
+        NSLayoutConstraint.activate([
+            collapsed,rule.topAnchor.constraint(equalTo:topAnchor),rule.leadingAnchor.constraint(equalTo:leadingAnchor),
+            rule.trailingAnchor.constraint(equalTo:trailingAnchor),
+            message.leadingAnchor.constraint(equalTo:leadingAnchor,constant:Layout.pageInset),
+            message.trailingAnchor.constraint(equalTo:trailingAnchor,constant:-Layout.pageInset),
+            message.centerYAnchor.constraint(equalTo:centerYAnchor)
+        ])
+    }
+    required init?(coder: NSCoder) { nil }
+    @objc private func showDetails() { onDetails?(message.stringValue,message) }
+
+    func display(_ text: String?,kind: BindingStatusKind = .error) {
+        if isHidden != (text == nil) {
+            isHidden = text == nil
+            if isHidden {
+                NSLayoutConstraint.deactivate(expanded)
+                collapsed.isActive = true
+            } else {
+                collapsed.isActive = false
+                NSLayoutConstraint.activate(expanded)
+            }
+        }
+        message.textColor = kind == .notice ? Ink.mid:Ink.danger
+        message.stringValue = text ?? ""
+    }
 }
 private final class SettingsWindow: NSWindow {
     // Focus rings in this app are a keyboard affordance only. A mouse visit
@@ -117,7 +221,17 @@ private final class WindowSurface: NSView {
 private final class SidebarSurface: NSView {
     override var isOpaque: Bool { true }
     override var mouseDownCanMoveWindow: Bool { true }
-    override func draw(_ dirtyRect: NSRect) { Ink.sidebar.setFill(); bounds.fill() }
+    override func draw(_ dirtyRect: NSRect) { Ink.base.setFill(); bounds.fill() }
+}
+private final class SidebarMark: NSImageView {
+    static let markSize = NSSize(width:74,height:60)
+    private static let light = PeekMark.sidebarImage(size:markSize,ink:Ink.darkInk,accent:Ink.green)
+    private static let dark = PeekMark.sidebarImage(size:markSize,ink:Ink.lightInk,accent:Ink.green)
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refresh()
+    }
+    func refresh() { image = Ink.isDark(effectiveAppearance) ? Self.dark:Self.light }
 }
 private final class SectionScrollView: NSScrollView {
     override func scrollWheel(with event: NSEvent) {
@@ -129,8 +243,8 @@ private final class GlassCard: NSView {
     override var isOpaque: Bool { false }
     override func draw(_ dirtyRect: NSRect) {
         let path = NSBezierPath(roundedRect:NSRect(x:0.5,y:0.5,width:bounds.width-1,height:bounds.height-1),xRadius:7,yRadius:7)
-        NSColor.white.withAlphaComponent(0.04).setFill(); path.fill()
-        NSColor.white.withAlphaComponent(0.08).setStroke(); path.lineWidth = 1; path.stroke()
+        Ink.shade.withAlphaComponent(0.04).setFill(); path.fill()
+        Ink.shade.withAlphaComponent(0.08).setStroke(); path.lineWidth = 1; path.stroke()
     }
 }
 private final class TopAlignedStack: NSStackView {
@@ -140,17 +254,19 @@ private final class TopAlignedStack: NSStackView {
 private enum PickerLayout {
     static let rowHeight: CGFloat = 28
     static let padding: CGFloat = 3
-    static let inset: CGFloat = 6
+    // Keep extra room for “↓ Bottom” and “Hover only” in the narrow list columns.
+    static func inset(for width: CGFloat) -> CGFloat { width <= 84 ? 4:6 }
     static let indicatorWidth: CGFloat = 6
     static let indicatorGap: CGFloat = 4
     static func font(in bounds: NSRect) -> NSFont { .systemFont(ofSize:bounds.width <= 74 ? 11:12) }
     static func textRect(in bounds: NSRect) -> NSRect {
+        let inset = inset(for:bounds.width)
         let height = ("Ag" as NSString).size(withAttributes:[.font:font(in:bounds)]).height
         return NSRect(x:bounds.minX+inset,y:bounds.midY-height/2,
                       width:bounds.width-inset*2-indicatorWidth-indicatorGap,height:height)
     }
     static func indicatorRect(in bounds: NSRect) -> NSRect {
-        NSRect(x:bounds.maxX-inset-indicatorWidth,y:bounds.midY-3,width:indicatorWidth,height:6)
+        NSRect(x:bounds.maxX-inset(for:bounds.width)-indicatorWidth,y:bounds.midY-3,width:indicatorWidth,height:6)
     }
     static func drawTitle(_ title: String,in bounds: NSRect,color: NSColor) {
         let paragraph = NSMutableParagraphStyle(); paragraph.lineBreakMode = .byTruncatingTail
@@ -164,14 +280,15 @@ private class ActionButton: NSButton {
     override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsets(top:0,left:0,bottom:0,right:0) }
     var showsDisclosure: Bool { false }
     var disclosureExpanded = false { didSet { needsDisplay = true; setAccessibilityValue(showsDisclosure ? (disclosureExpanded ? L("已展开"):L("已收起")):nil) } }
-    var iconSize: CGFloat = 12
+    var isDestructive = false
     var isNavigation = false
     var isChip = false
     // One primary action per page; only its text uses the accent color.
     var isPrimary = false
+    var isSecondary = false
     var isRecordingShortcut = false { didSet { needsDisplay = true } }
     var hasError = false { didSet { needsDisplay = true } }
-    private var hovered = false
+    private(set) var hovered = false
     var actionBlock: (()->Void)?
     init(_ title: String, action: @escaping ()->Void) {
         super.init(frame:.zero); self.title = title; isBordered = false; focusRingType = .none
@@ -195,32 +312,38 @@ private class ActionButton: NSButton {
         let radius: CGFloat = isNavigation ? 6:5
         if selected {
             let pill = NSBezierPath(roundedRect:NSRect(x:0.5,y:0.5,width:bounds.width-1,height:bounds.height-1),xRadius:radius,yRadius:radius)
-            NSGradient(colors:[Ink.accent.withAlphaComponent(0.16),Ink.accent.withAlphaComponent(0.05)])?.draw(in:pill,angle:-90)
-            Ink.accent.withAlphaComponent(0.38).setStroke(); pill.lineWidth = 1; pill.stroke()
+            Ink.accent.withAlphaComponent(0.10).setFill(); pill.fill()
+            Ink.accent.withAlphaComponent(0.34).setStroke(); pill.lineWidth = 1; pill.stroke()
+        } else if isDestructive && isEnabled && (hovered || isHighlighted) {
+            Ink.danger.withAlphaComponent(isHighlighted ? 0.20:0.13).setFill()
+            NSBezierPath(roundedRect:bounds,xRadius:radius,yRadius:radius).fill()
         } else if isChip {
-            // Chips, dropdowns and steppers share one surface: neutral fill, we
-            // only draw a border, so a row of controls reads as one family.
             let pill = NSBezierPath(roundedRect:NSRect(x:0.5,y:0.5,width:bounds.width-1,height:bounds.height-1),xRadius:radius,yRadius:radius)
-            NSColor.white.withAlphaComponent(!isEnabled ? 0.02:hovered || isHighlighted ? 0.07:0.05).setFill(); pill.fill()
-            (isRecordingShortcut || hasError ? NSColor.systemRed:Ink.controlBorder(enabled:isEnabled)).setStroke()
+            Ink.controlFill(enabled:isEnabled,hovered:hovered,pressed:isHighlighted).setFill(); pill.fill()
+            (hasError ? Ink.danger:isRecordingShortcut ? Ink.accent:Ink.controlBorder(enabled:isEnabled)).setStroke()
             pill.lineWidth = isRecordingShortcut ? 1.5:1; pill.stroke()
         }
         let color: NSColor
-        if isRecordingShortcut || hasError { color = .systemRed }
+        if hasError { color = Ink.danger }
+        else if isRecordingShortcut { color = Ink.accent }
         else if !isEnabled { color = Ink.low }
+        else if isDestructive { color = hovered || isHighlighted ? Ink.danger:Ink.mid }
         else if selected { color = Ink.hi }
-        else if isChip { color = isPrimary ? (hovered || isHighlighted ? Ink.hi : Ink.accentText) : Ink.hi }
+        else if isChip { color = isPrimary ? Ink.accent:isSecondary ? Ink.mid:Ink.hi }
         else { color = hovered || isHighlighted ? Ink.hi : Ink.mid }
         let size = font?.pointSize ?? 12
         let typeface = selected ? NSFont.systemFont(ofSize:size,weight:.semibold) : font ?? NSFont.systemFont(ofSize:size)
         let attrs: [NSAttributedString.Key:Any] = [.font:typeface,.foregroundColor:color]
         let textSize = (title as NSString).size(withAttributes:attrs)
-        let iconSide: CGFloat = isNavigation ? 16:iconSize
+        let iconSide: CGFloat = isNavigation ? 16:12
         let imageWidth: CGFloat = image == nil ? 0:iconSide+(isNavigation ? 8:6)
         let x = title.isEmpty && image != nil ? (bounds.width-iconSide)/2 : alignment == .left ? (isNavigation ? 12:10):max(4,(bounds.width-textSize.width-imageWidth)/2)
         if let image {
-            let tinted = image.withSymbolConfiguration(NSImage.SymbolConfiguration(paletteColors:[color])) ?? image
-            tinted.draw(in:NSRect(x:x,y:bounds.midY-iconSide/2,width:iconSide,height:iconSide),from:.zero,operation:.sourceOver,fraction:1,respectFlipped:true,hints:nil)
+            let tint = NSImage.SymbolConfiguration(paletteColors:[color])
+            let config = isDestructive ? NSImage.SymbolConfiguration(pointSize:12,weight:.medium).applying(tint):tint
+            let tinted = image.withSymbolConfiguration(config) ?? image
+            let size = isDestructive ? tinted.size:NSSize(width:iconSide,height:iconSide)
+            tinted.draw(in:NSRect(x:isDestructive ? bounds.midX-size.width/2:x,y:bounds.midY-size.height/2,width:size.width,height:size.height),from:.zero,operation:.sourceOver,fraction:1,respectFlipped:true,hints:nil)
         }
         let paragraph = NSMutableParagraphStyle(); paragraph.lineBreakMode = .byTruncatingMiddle
         paragraph.alignment = alignment == .left ? .left:.center
@@ -247,12 +370,13 @@ private final class PickerSurface: NSView {
     override var isOpaque: Bool { false }
     override func draw(_ dirtyRect: NSRect) {
         let path = NSBezierPath(roundedRect:NSRect(x:0.5,y:0.5,width:bounds.width-1,height:bounds.height-1),xRadius:5,yRadius:5)
-        Ink.sidebar.setFill(); path.fill()
+        Ink.popup.setFill(); path.fill()
         Ink.rule.setStroke(); path.lineWidth = 1; path.stroke()
     }
 }
 private final class PickerRow: NSButton {
     var keyboardFocused = false { didSet { needsDisplay = true } }
+    private var hovered = false
     private let selected: Bool
     override var isOpaque: Bool { false }
     init(_ title: String,selected: Bool) {
@@ -262,15 +386,26 @@ private final class PickerRow: NSButton {
         font = .systemFont(ofSize:12)
     }
     required init?(coder: NSCoder) { nil }
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        for area in trackingAreas where area.owner === self { removeTrackingArea(area) }
+        addTrackingArea(NSTrackingArea(rect:.zero,options:[.mouseEnteredAndExited,.activeAlways,.inVisibleRect],owner:self,userInfo:nil))
+    }
+    override func mouseEntered(with event: NSEvent) { hovered = true; needsDisplay = true }
+    override func mouseExited(with event: NSEvent) { hovered = false; needsDisplay = true }
     override func draw(_ dirtyRect: NSRect) {
-        PickerLayout.drawTitle(title,in:bounds,color:Ink.hi)
+        if hovered || isHighlighted {
+            Ink.controlFill(enabled:true,hovered:hovered,pressed:isHighlighted).setFill()
+            NSBezierPath(roundedRect:bounds.insetBy(dx:PickerLayout.padding,dy:1),xRadius:4,yRadius:4).fill()
+        }
+        PickerLayout.drawTitle(title,in:bounds,color:selected ? Ink.accent:Ink.hi)
         if selected {
             let slot = PickerLayout.indicatorRect(in:bounds)
-            Ink.mid.setFill(); NSBezierPath(ovalIn:NSRect(x:slot.midX-2,y:slot.midY-2,width:4,height:4)).fill()
+            Ink.accent.setFill(); NSBezierPath(ovalIn:NSRect(x:slot.midX-2,y:slot.midY-2,width:4,height:4)).fill()
         }
         if keyboardFocused {
             let ring = NSBezierPath(roundedRect:bounds.insetBy(dx:PickerLayout.padding+0.5,dy:0.5),xRadius:4,yRadius:4)
-            Ink.mid.setStroke(); ring.lineWidth = 1; ring.stroke()
+            Ink.accent.setStroke(); ring.lineWidth = 1; ring.stroke()
         }
     }
 }
@@ -279,9 +414,9 @@ private final class PickerRow: NSButton {
 private final class NumericFieldBox: NSView {
     override var isOpaque: Bool { false }
     override func draw(_ dirtyRect: NSRect) {
-        let path = NSBezierPath(roundedRect:NSRect(x:0.5,y:0.5,width:bounds.width-1,height:bounds.height-1),xRadius:6,yRadius:6)
-        NSColor.white.withAlphaComponent(0.05).setFill(); path.fill()
+        let path = NSBezierPath(roundedRect:NSRect(x:0.5,y:0.5,width:bounds.width-1,height:bounds.height-1),xRadius:5,yRadius:5)
         let field = subviews.first as? NSTextField
+        Ink.controlFill(enabled:field?.isEnabled == true).setFill(); path.fill()
         let editing = field?.currentEditor() != nil
         (editing ? Ink.accent:Ink.controlBorder(enabled:field?.isEnabled == true)).setStroke()
         path.lineWidth = editing ? 2:1; path.stroke()
@@ -309,8 +444,8 @@ private final class StepGlyphButton: NSButton {
     override func mouseEntered(with event: NSEvent) { hovered = true; needsDisplay = true }
     override func mouseExited(with event: NSEvent) { hovered = false; needsDisplay = true }
     override func draw(_ dirtyRect: NSRect) {
-        let path = NSBezierPath(roundedRect:NSRect(x:1,y:1,width:bounds.width-2,height:bounds.height-2),xRadius:6,yRadius:6)
-        NSColor.white.withAlphaComponent(hovered || isHighlighted ? 0.12:0.06).setFill(); path.fill()
+        let path = NSBezierPath(roundedRect:bounds.insetBy(dx:0.5,dy:0.5),xRadius:5,yRadius:5)
+        Ink.controlFill(enabled:isEnabled,hovered:hovered,pressed:isHighlighted).setFill(); path.fill()
         Ink.controlBorder(enabled:isEnabled).setStroke(); path.lineWidth = 1; path.stroke()
         let ink = !isEnabled ? Ink.low:(hovered || isHighlighted ? Ink.hi:Ink.mid)
         ink.setStroke()
@@ -359,7 +494,8 @@ private final class DropdownButton: ActionButton {
     override var showsDisclosure: Bool { true }
     override func draw(_ dirtyRect: NSRect) {
         let surface = NSBezierPath(roundedRect:bounds.insetBy(dx:0.5,dy:0.5),xRadius:5,yRadius:5)
-        NSColor.white.withAlphaComponent(isEnabled ? 0.05:0.02).setFill(); surface.fill()
+        let active = isEnabled && (hovered || disclosureExpanded || isHighlighted)
+        Ink.controlFill(enabled:isEnabled,hovered:active,pressed:isHighlighted).setFill(); surface.fill()
         Ink.controlBorder(enabled:isEnabled).setStroke(); surface.lineWidth = 1; surface.stroke()
         let color = isEnabled ? Ink.hi:Ink.low
         PickerLayout.drawTitle(title,in:bounds,color:color)
@@ -368,8 +504,9 @@ private final class DropdownButton: ActionButton {
         let arrow = NSBezierPath(); arrow.lineWidth = 1.2; arrow.lineCapStyle = .round; arrow.lineJoinStyle = .round
         arrow.move(to:NSPoint(x:slot.minX,y:slot.midY-direction))
         arrow.line(to:NSPoint(x:slot.midX,y:slot.midY+2*direction))
-        arrow.line(to:NSPoint(x:slot.maxX,y:slot.midY-direction)); color.setStroke(); arrow.stroke()
-        if !disclosureExpanded { drawKeyboardFocus(self,color:Ink.mid,lineWidth:1) }
+        arrow.line(to:NSPoint(x:slot.maxX,y:slot.midY-direction))
+        (isEnabled ? Ink.mid:Ink.low).setStroke(); arrow.stroke()
+        if !disclosureExpanded { drawKeyboardFocus(self) }
     }
 }
 final class MainWindowController: NSWindowController, NSWindowDelegate {
@@ -379,6 +516,18 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private let settingsPage = NSView()
     private let generalPage = NSView()
     private let aboutPage = NSView()
+    private let updates: UpdateChecker
+    private let updateStatus = label("",12)
+    private let updateBadge = NSView()
+    private let updateProgress = NSProgressIndicator()
+    private lazy var updateButton = ActionButton(L("检查更新")) { [weak self] in
+        guard let self else { return }
+        if case .available(let release) = self.updates.state {
+            NSWorkspace.shared.open(release.destination)
+        } else {
+            self.updates.check()
+        }
+    }
     private let rows = TopAlignedStack()
     private var columnSpacing: NSLayoutConstraint?
     private var columnHeight: NSLayoutConstraint?
@@ -388,25 +537,25 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private let settingsRows = TopAlignedStack()
     private let generalRows = TopAlignedStack()
     private let emptyState = TopAlignedStack()
-    private let undoNotice = TopAlignedStack()
-    private var undoTimer: Timer?
     private var numericFields: [NumericSetting:NSTextField] = [:]
     private var numericControls: [NumericSetting:[NSControl]] = [:]
     private var numericLabels: [NumericSetting:[NSTextField]] = [:]
-    private var switches: [String:NSSwitch] = [:]
+    private var switches: [String:MiniSwitch] = [:]
     private weak var launchButton: DropdownButton?
     private weak var modeButton: DropdownButton?
     private var pickerRows: [PickerRow] = []
     private var pickerIndex = 0
-    var onBindingRestored: ((UUID,@escaping ()->Void)->Void)?
-    private let settingsError = label("",11)
+    private let footer = IssueFooter()
+    private var pageError = ""
+    private var recordingError = ""
+    private var selectedIssue: UUID?
     private var navigationButtons: [NSButton] = []
     private(set) var currentSection = 0
     private var recorderButton: ActionButton?
     private var shortcutButtons: [UUID:ActionButton] = [:]
     private var directionButtons: [UUID:DropdownButton] = [:]
     private var triggerButtons: [UUID:DropdownButton] = [:]
-    private var statusButtons: [UUID:NSButton] = [:]
+    private var issueBorders: [UUID:IssueBorder] = [:]
     private var recordingTimer: Timer?
     private var recordingPulse = false
     var onPrepareChange: ((UUID,@escaping (Bool)->Void)->Void)?
@@ -416,7 +565,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     var onMenuBarIconChanged: (()->Void)?
     var onLanguageChanged: (()->Void)?
     private(set) var brandIcon: NSImageView!
-    private(set) var bindingStatus: [UUID:(String,Bool)] = [:]
+    private(set) var bindingStatus: [UUID:(message:String,kind:BindingStatusKind)] = [:]
     private var pickerSelection: ((Int)->Void)?
     private weak var pickerAnchor: ActionButton?
     private(set) var selectionPanel: NSPanel?
@@ -430,12 +579,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private(set) var lastPanel: NSOpenPanel?
     private var sections: [NSView] { [mainPage,settingsPage,generalPage,aboutPage] }
     var showsKeyboardFocus: Bool { (window as? SettingsWindow)?.showsKeyboardFocus == true }
-    init(store: BindingStore,hotkeys: GlobalShortcutManager) {
+    init(store: BindingStore,hotkeys: GlobalShortcutManager,updates: UpdateChecker) {
+        self.updates = updates
         self.store = store; self.hotkeys = hotkeys
         let window = SettingsWindow(contentRect:NSRect(x:0,y:0,width:600,height:340),styleMask:[.titled,.closable,.miniaturizable,.fullSizeContentView],backing:.buffered,defer:false)
         window.contentView = WindowSurface(frame:NSRect(x:0,y:0,width:600,height:340))
         window.title = "Peek"; window.titleVisibility = .hidden; window.titlebarAppearsTransparent = true
-        window.appearance = NSAppearance(named:.darkAqua)
         window.backgroundColor = Ink.base
         // Fixed size: the window is a fixed panel, the app list scrolls instead.
         window.isReleasedWhenClosed = false
@@ -452,7 +601,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
     required init?(coder: NSCoder) { nil }
     deinit {
-        permissionTimer?.invalidate(); recordingTimer?.invalidate(); undoTimer?.invalidate()
+        permissionTimer?.invalidate(); recordingTimer?.invalidate()
         if let monitor { NSEvent.removeMonitor(monitor) }
         if let selectionMonitor { NSEvent.removeMonitor(selectionMonitor) }
     }
@@ -463,11 +612,21 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         NSLayoutConstraint.activate([
             sidebar.leadingAnchor.constraint(equalTo:root.leadingAnchor),sidebar.topAnchor.constraint(equalTo:root.topAnchor),sidebar.bottomAnchor.constraint(equalTo:root.bottomAnchor),sidebar.widthAnchor.constraint(equalToConstant:148)
         ])
+        root.addSubview(footer)
+        footer.onDetails = { [weak self] message,anchor in
+            self?.revealIssue()
+            self?.showHelp(message,from:anchor)
+        }
+        NSLayoutConstraint.activate([
+            footer.leadingAnchor.constraint(equalTo:sidebar.trailingAnchor),
+            footer.trailingAnchor.constraint(equalTo:root.trailingAnchor),
+            footer.bottomAnchor.constraint(equalTo:root.bottomAnchor)
+        ])
         for page in sections {
             page.translatesAutoresizingMaskIntoConstraints = false; root.addSubview(page)
             NSLayoutConstraint.activate([
                 page.leadingAnchor.constraint(equalTo:sidebar.trailingAnchor),page.trailingAnchor.constraint(equalTo:root.trailingAnchor),
-                page.topAnchor.constraint(equalTo:root.topAnchor),page.bottomAnchor.constraint(equalTo:root.bottomAnchor)
+                page.topAnchor.constraint(equalTo:root.topAnchor),page.bottomAnchor.constraint(equalTo:footer.topAnchor)
             ])
         }
         // Single hairline between sidebar and content.
@@ -477,14 +636,20 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             rule.leadingAnchor.constraint(equalTo:sidebar.trailingAnchor),rule.topAnchor.constraint(equalTo:root.topAnchor),
             rule.bottomAnchor.constraint(equalTo:root.bottomAnchor),rule.widthAnchor.constraint(equalToConstant:1)
         ])
-        // Top-left brand mark: the plain P/e letters only — no plate, no wordmark.
-        brandIcon = NSImageView(); brandIcon.image = PeekMark.sidebarImage(size:NSSize(width:84,height:63))
-        brandIcon.contentTintColor = Ink.hi; brandIcon.imageScaling = .scaleProportionallyUpOrDown
-        brandIcon.setAccessibilityLabel("Peek")
+        let markSize = SidebarMark.markSize
+        let mark = SidebarMark()
+        brandIcon = mark
+        brandIcon.imageScaling = .scaleNone
+        brandIcon.setAccessibilityElement(false)
         brandIcon.translatesAutoresizingMaskIntoConstraints = false; sidebar.addSubview(brandIcon)
+        mark.refresh()
+        let brandName = label("Peek",15,.semibold)
+        brandName.textColor = Ink.hi
+        brandName.translatesAutoresizingMaskIntoConstraints = false; sidebar.addSubview(brandName)
         NSLayoutConstraint.activate([
             brandIcon.topAnchor.constraint(equalTo:sidebar.topAnchor,constant:40),brandIcon.centerXAnchor.constraint(equalTo:sidebar.centerXAnchor),
-            brandIcon.widthAnchor.constraint(equalToConstant:84),brandIcon.heightAnchor.constraint(equalToConstant:63)
+            brandIcon.widthAnchor.constraint(equalToConstant:markSize.width),brandIcon.heightAnchor.constraint(equalToConstant:markSize.height),
+            brandName.topAnchor.constraint(equalTo:brandIcon.bottomAnchor,constant:2),brandName.centerXAnchor.constraint(equalTo:brandIcon.centerXAnchor)
         ])
         let apps = ActionButton(L("应用")) { [weak self] in self?.showApps() }
         apps.image = NSImage(systemSymbolName:"square.grid.2x2",accessibilityDescription:nil)
@@ -506,7 +671,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         let nav = NSStackView(views:[apps,settings,general,about]); nav.orientation = .vertical; nav.alignment = .leading; nav.spacing = Layout.rowSpacing
         nav.translatesAutoresizingMaskIntoConstraints = false; sidebar.addSubview(nav)
         NSLayoutConstraint.activate([
-            nav.topAnchor.constraint(equalTo:brandIcon.bottomAnchor,constant:18),nav.leadingAnchor.constraint(equalTo:sidebar.leadingAnchor,constant:12)
+            nav.topAnchor.constraint(equalTo:brandName.bottomAnchor,constant:18),nav.leadingAnchor.constraint(equalTo:sidebar.leadingAnchor,constant:12)
         ])
         let add = ActionButton(L("新增应用")) { [weak self] in self?.addApplication() }
         add.image = NSImage(systemSymbolName:"plus",accessibilityDescription:nil)
@@ -517,7 +682,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         let header = NSStackView(views:[label(L("应用"),20,.semibold),NSView(),add]); header.orientation = .horizontal
         for stack in [rows,settingsRows,generalRows] { stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = Layout.rowSpacing }
         rows.spacing = 4
-        for error in [settingsError] { error.textColor = .systemRed; error.maximumNumberOfLines = 3; error.lineBreakMode = .byWordWrapping; error.isHidden = true }
         permissionButton = ActionButton(L("开启窗口控制")) { [weak self] in self?.openAccessibility() }
         permissionButton.isChip = true
         permissionButton.isHidden = AXIsProcessTrusted()
@@ -526,28 +690,106 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         emptyHelp.font = .systemFont(ofSize:12); emptyHelp.textColor = Ink.mid
         emptyState.orientation = .vertical; emptyState.alignment = .leading; emptyState.spacing = 8
         emptyState.addArrangedSubview(emptyTitle); emptyState.addArrangedSubview(emptyHelp)
-        undoNotice.orientation = .vertical; undoNotice.alignment = .leading; undoNotice.spacing = 4
-        buildSection(mainPage,views:[header,emptyState,rows,undoNotice,permissionButton])
+        buildSection(mainPage,views:[header,emptyState,rows,permissionButton])
         buildSection(settingsPage,views:[label(L("收放"),20,.semibold),settingsRows])
         buildSection(generalPage,views:[label(L("通用"),20,.semibold),settingsCard(generalRows)])
-        let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "—"
-        let author = Bundle.main.object(forInfoDictionaryKey:"PeekAuthor") as? String ?? L("待填写")
-        let versionLabel = label(L("版本：{0}",version),12)
-        versionLabel.textColor = Ink.mid
-        let authorLabel = label(L("作者：{0}",author),12)
-        authorLabel.textColor = Ink.mid
-        if let address = Bundle.main.object(forInfoDictionaryKey:"PeekAuthorURL") as? String,let url = URL(string:address) {
-            let text = NSMutableAttributedString(string:authorLabel.stringValue,attributes:[.font:NSFont.systemFont(ofSize:12),.foregroundColor:Ink.mid])
-            let range = (authorLabel.stringValue as NSString).range(of:author,options:.backwards)
-            text.addAttributes([.link:url,.foregroundColor:Ink.accentText,.underlineStyle:NSUnderlineStyle.single.rawValue],range:range)
-            authorLabel.allowsEditingTextAttributes = true; authorLabel.isSelectable = true
-            authorLabel.attributedStringValue = text; authorLabel.toolTip = L("作者 GitHub：")+address
+        buildAbout()
+    }
+    private func buildAbout() {
+        let version = label(updates.version,11)
+        version.font = .monospacedSystemFont(ofSize:11,weight:.regular)
+        version.textColor = Ink.accent
+        version.setAccessibilityLabel(L("版本：{0}",updates.version))
+        let badge = NSStackView(views:[version])
+        badge.edgeInsets = NSEdgeInsets(top:3,left:7,bottom:3,right:7)
+        badge.wantsLayer = true
+        badge.layer?.backgroundColor = Ink.green.withAlphaComponent(0.16).cgColor
+        badge.layer?.cornerRadius = 4
+        badge.widthAnchor.constraint(equalTo:version.widthAnchor,constant:14).isActive = true
+        let heading = NSStackView(views:[label("Peek",17,.semibold),badge,NSView()])
+        heading.alignment = .centerY; heading.spacing = 8
+        let description = label(L("用快捷键或屏幕边缘 Hover 收起、唤出窗口。"),12)
+        description.textColor = Ink.mid
+        let url = PeekRelease.project
+        let project = label(url.absoluteString,12)
+        project.allowsEditingTextAttributes = true; project.isSelectable = true
+        project.attributedStringValue = NSAttributedString(string:url.absoluteString,attributes:[
+            .font:NSFont.systemFont(ofSize:12),.link:url,.foregroundColor:Ink.accent,
+            .underlineStyle:NSUnderlineStyle.single.rawValue
+        ])
+        project.toolTip = url.absoluteString
+        let info = TopAlignedStack(views:[heading,description,project])
+        info.orientation = .vertical; info.alignment = .leading; info.spacing = 8
+
+        let controls = TopAlignedStack()
+        controls.orientation = .vertical; controls.alignment = .leading; controls.spacing = 4
+        addSwitchRow(L("自动检查更新"),isOn:updates.automatic,action:#selector(automaticUpdatesChanged(_:)),to:controls)
+        let divider = NSBox(); divider.boxType = .separator
+        controls.addArrangedSubview(divider)
+        updateProgress.style = .spinning
+        updateProgress.controlSize = .small
+        updateProgress.setAccessibilityElement(false)
+        updateButton.isChip = true
+        updateButton.isSecondary = true
+        updateButton.font = .systemFont(ofSize:12,weight:.medium)
+        updateButton.heightAnchor.constraint(equalToConstant:Layout.settingsControlHeight).isActive = true
+        updateButton.setContentCompressionResistancePriority(.required,for:.horizontal)
+        updateStatus.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
+        let actions = NSStackView(views:[updateProgress,updateStatus,NSView(),updateButton])
+        actions.alignment = .centerY; actions.spacing = 8
+        controls.addArrangedSubview(actions)
+        NSLayoutConstraint.activate([
+            divider.widthAnchor.constraint(equalTo:controls.widthAnchor),
+            actions.widthAnchor.constraint(equalTo:controls.widthAnchor),
+            actions.heightAnchor.constraint(equalToConstant:Layout.rowHeight)
+        ])
+        buildSection(aboutPage,views:[label(L("关于"),20,.semibold),settingsCard(info),settingsCard(controls)])
+
+        let about = navigationButtons[3]
+        updateBadge.wantsLayer = true
+        updateBadge.layer?.cornerRadius = 3
+        updateBadge.layer?.backgroundColor = Ink.green.cgColor
+        updateBadge.translatesAutoresizingMaskIntoConstraints = false
+        about.addSubview(updateBadge)
+        NSLayoutConstraint.activate([
+            updateBadge.widthAnchor.constraint(equalToConstant:6),updateBadge.heightAnchor.constraint(equalToConstant:6),
+            updateBadge.centerYAnchor.constraint(equalTo:about.centerYAnchor),updateBadge.trailingAnchor.constraint(equalTo:about.trailingAnchor,constant:-12)
+        ])
+        updates.onChange = { [weak self] in self?.refreshUpdateStatus() }
+        refreshUpdateStatus()
+    }
+    @objc private func automaticUpdatesChanged(_ sender: MiniSwitch) {
+        updates.automatic = sender.state == .on
+    }
+    private func refreshUpdateStatus() {
+        var available: PeekRelease?
+        var checking = false
+        updateStatus.textColor = Ink.mid
+        switch updates.state {
+        case .idle: updateStatus.stringValue = L("软件更新")
+        case .checking:
+            checking = true
+            updateStatus.stringValue = L("正在检查更新…")
+        case .current:
+            updateStatus.stringValue = L("暂无可用更新")
+            updateStatus.textColor = Ink.accent
+        case .failed:
+            updateStatus.stringValue = L("检查失败，请重试")
+            updateStatus.textColor = Ink.danger
+        case .available(let release):
+            available = release
+            updateStatus.stringValue = L("发现新版本 {0}",release.version)
         }
-        let description = NSTextField(wrappingLabelWithString:L("用快捷键或屏幕边缘 Hover 收起、唤出窗口。"))
-        description.font = .systemFont(ofSize:12); description.textColor = Ink.mid; description.preferredMaxLayoutWidth = 348
-        let aboutRows = TopAlignedStack(views:[label("Peek",17,.semibold),description,versionLabel,authorLabel])
-        aboutRows.orientation = .vertical; aboutRows.alignment = .leading; aboutRows.spacing = 8
-        buildSection(aboutPage,views:[label(L("关于"),20,.semibold),settingsCard(aboutRows)])
+        updateStatus.toolTip = updateStatus.stringValue
+        updateProgress.isHidden = !checking
+        if checking { updateProgress.startAnimation(nil) } else { updateProgress.stopAnimation(nil) }
+        updateButton.isEnabled = !checking
+        updateButton.isPrimary = available != nil
+        updateButton.title = available.map { $0.hasInstaller ? L("下载更新"):L("查看发布页") } ?? L("检查更新")
+        updateButton.toolTip = available?.destination.absoluteString
+        updateButton.invalidateIntrinsicContentSize()
+        updateBadge.isHidden = available == nil
+        navigationButtons[3].setAccessibilityLabel(available == nil ? L("关于"):L("关于，有可用更新"))
     }
     // The same outer width as application cards, with a single shared inset.
     private func settingsCard(_ content: NSStackView) -> NSView {
@@ -609,7 +851,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
     private func navigate(to index: Int) {
         window?.makeFirstResponder(nil); stopRecording(); closeOptions()
+        if currentSection != index { pageError = "" }
         currentSection = index
+        refreshIssues()
         for (i,page) in sections.enumerated() { page.isHidden = i != index }
         for (i,button) in navigationButtons.enumerated() {
             button.state = i == index ? .on:.off; button.needsDisplay = true
@@ -618,7 +862,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private func addSwitchRow(_ title: String,isOn: Bool,action: Selector,to stack: NSStackView,spaceHelp: Bool = false,topHelp: Bool = false) {
         let row = NSView(); row.translatesAutoresizingMaskIntoConstraints = false
         let caption = label(title,13); caption.textColor = Ink.mid
-        let toggle = NSSwitch(); toggle.state = isOn ? .on:.off
+        let toggle = MiniSwitch()
+        toggle.state = isOn ? .on:.off
         toggle.target = self; toggle.action = action
         switches[NSStringFromSelector(action)] = toggle
         toggle.setAccessibilityLabel(title)
@@ -657,7 +902,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         let content = NSViewController(); content.view = NSView(frame:NSRect(x:0,y:0,width:width,height:ceil(measured)+28))
         text.translatesAutoresizingMaskIntoConstraints = false; content.view.addSubview(text)
         NSLayoutConstraint.activate([text.leadingAnchor.constraint(equalTo:content.view.leadingAnchor,constant:12),text.trailingAnchor.constraint(equalTo:content.view.trailingAnchor,constant:-12),text.topAnchor.constraint(equalTo:content.view.topAnchor,constant:10),text.bottomAnchor.constraint(lessThanOrEqualTo:content.view.bottomAnchor,constant:-10)])
-        let popover = NSPopover(); popover.behavior = .transient; popover.appearance = NSAppearance(named:.darkAqua)
+        let popover = NSPopover(); popover.behavior = .transient
         popover.contentViewController = content; spaceHelpPopover = popover
         popover.show(relativeTo:sender.bounds,of:sender,preferredEdge:.minY)
     }
@@ -725,8 +970,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
         settingsRows.addArrangedSubview(rhythm)
         rhythm.widthAnchor.constraint(equalTo:settingsRows.widthAnchor).isActive = true
-        rhythmRows.addArrangedSubview(settingsError)
-        settingsError.widthAnchor.constraint(equalTo:rhythmRows.widthAnchor).isActive = true
     }
     @discardableResult private func addGeneralPickerRow(_ title: String,button: DropdownButton,width: CGFloat) -> NSStackView {
         let caption = label(title,13); caption.textColor = Ink.mid
@@ -735,7 +978,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         generalRows.addArrangedSubview(row)
         NSLayoutConstraint.activate([
             row.widthAnchor.constraint(equalTo:generalRows.widthAnchor),row.heightAnchor.constraint(equalToConstant:Layout.rowHeight),
-            button.widthAnchor.constraint(equalToConstant:width),button.heightAnchor.constraint(equalToConstant:28)
+            button.widthAnchor.constraint(equalToConstant:width),button.heightAnchor.constraint(equalToConstant:Layout.settingsControlHeight)
         ])
         return row
     }
@@ -765,7 +1008,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             let options = AppLaunchTrigger.allCases
             self.showPicker(options.map(\.title),selected:options.firstIndex(of:self.store.hoverSettings.appLaunchTrigger) ?? 0,from:launch,label:launchLabel) { [weak self] index in
                 guard let self else { return }
-                do { try self.store.configureHover(appLaunchTrigger:options[index]); self.onBindingsChanged?() }
+                do { try self.store.configureHover(appLaunchTrigger:options[index]); self.onBindingsChanged?(); self.setStatus("") }
                 catch { self.setStatus(error.localizedDescription) }
                 self.updateGeneral()
             }
@@ -780,7 +1023,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             guard let self,let mode else { return }
             self.showPicker(TopHideMode.allCases.map(\.title),selected:TopHideMode.allCases.firstIndex(of:self.store.hoverSettings.topHideMode) ?? 0,from:mode,label:L("顶部收起方式")) { [weak self] index in
                 guard let self else { return }
-                do { try self.store.configureHover(topHideMode:TopHideMode.allCases[index]); self.onBindingsChanged?() }
+                do { try self.store.configureHover(topHideMode:TopHideMode.allCases[index]); self.onBindingsChanged?(); self.setStatus("") }
                 catch { self.setStatus(error.localizedDescription) }
                 self.reloadGeneral()
             }
@@ -817,67 +1060,114 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         guard let key = sender.identifier?.rawValue,let setting = NumericSetting(rawValue:key) else { return }
         guard let typed = Double(sender.stringValue.trimmingCharacters(in:.whitespaces)),typed.isFinite,typed >= 0,typed <= setting.limit else {
             sender.stringValue = setting.formatted(setting.value(in:store.hoverSettings))
-            setSettingsError(L("{0}为 0–{1} {2}。",setting.title,Int(setting.limit),setting.unit)); return
+            setStatus(L("{0}为 0–{1} {2}。",setting.title,Int(setting.limit),setting.unit)); return
         }
         do {
             try setting.save(setting.normalized(typed),to:store)
-            onBindingsChanged?(); setSettingsError("")
-        } catch { setSettingsError(error.localizedDescription) }
+            onBindingsChanged?(); setStatus("")
+        } catch { setStatus(error.localizedDescription) }
         let saved = setting.value(in:store.hoverSettings)
         sender.stringValue = setting.formatted(saved)
         sender.textColor = sender.isEnabled ? Ink.hi:Ink.low
     }
-    @objc private func hoverChanged(_ sender: NSSwitch) {
-        do { try store.configureHover(enabled:sender.state == .on); onBindingsChanged?(); setSettingsError(""); updateSettings() }
-        catch { setSettingsError(error.localizedDescription); updateSettings() }
+    @objc private func hoverChanged(_ sender: MiniSwitch) {
+        do { try store.configureHover(enabled:sender.state == .on); onBindingsChanged?(); setStatus(""); updateSettings() }
+        catch { setStatus(error.localizedDescription); updateSettings() }
     }
-    @objc private func topEnabledChanged(_ sender: NSSwitch) {
-        do { try store.configureHover(topEnabled:sender.state == .on); onBindingsChanged?() }
+    @objc private func topEnabledChanged(_ sender: MiniSwitch) {
+        do { try store.configureHover(topEnabled:sender.state == .on); onBindingsChanged?(); setStatus("") }
         catch { setStatus(error.localizedDescription) }
         closeOptions(); updateGeneral()
         for binding in store.bindings {
             directionButtons[binding.id]?.title = binding.selectedEdge == .top && !store.hoverSettings.topEnabled ? L("已停用"):binding.selectedEdge.title
-            updateBindingStatus(binding.id)
+            updateBindingStatus(binding)
         }
     }
-    @objc private func spaceSwitchChanged(_ sender: NSSwitch) {
-        do { try store.configureHover(allowSpaceSwitch:sender.state == .on); onBindingsChanged?() }
+    @objc private func spaceSwitchChanged(_ sender: MiniSwitch) {
+        do { try store.configureHover(allowSpaceSwitch:sender.state == .on); onBindingsChanged?(); setStatus("") }
         catch { setStatus(error.localizedDescription) }
         reloadGeneral()
     }
-    @objc private func menuBarIconChanged(_ sender: NSSwitch) {
+    @objc private func menuBarIconChanged(_ sender: MiniSwitch) {
         store.setMenuBarIconVisible(sender.state == .on); onMenuBarIconChanged?(); reloadGeneral()
     }
-    @objc private func loginChanged(_ sender: NSSwitch) {
+    @objc private func loginChanged(_ sender: MiniSwitch) {
         do {
             if sender.state == .on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+            setStatus("")
             output("login_item_changed",["status":SMAppService.mainApp.status.rawValue])
         } catch {
-            let alert = NSAlert(); alert.messageText = L("无法更改开机自启"); alert.informativeText = error.localizedDescription; alert.addButton(withTitle:L("好")); alert.runModal()
+            setStatus(L("{0}：{1}",L("无法更改开机自启"),error.localizedDescription))
         }
         reloadGeneral()
     }
-    // No status/footer region. Errors belong to the edited row or a transient alert.
-    func setStatus(_ message: String) {
-        guard !message.isEmpty else { return }
-        if recordingID != nil {
-            recorderButton?.hasError = true; recorderButton?.toolTip = message
-            recorderButton?.setAccessibilityHelp(message); return
-        }
+    // Recovery failures can prevent quitting and must remain visible across pages.
+    func showRecoveryAlert(_ message: String) {
         guard let window,window.attachedSheet == nil else { return }
         let alert = NSAlert(); alert.messageText = L("操作未完成"); alert.informativeText = message
         alert.addButton(withTitle:L("好")); alert.beginSheetModal(for:window)
     }
-    private func setSettingsError(_ message: String) { settingsError.stringValue = message; settingsError.toolTip = message; settingsError.isHidden = message.isEmpty }
+    private func setStatus(_ message: String) {
+        if let id = recordingID {
+            recordingError = message
+            recorderButton?.hasError = !message.isEmpty; recorderButton?.toolTip = message
+            recorderButton?.setAccessibilityHelp(message)
+            selectedIssue = id
+            if let binding = store.bindings.first(where:{$0.id == id}) { updateBindingStatus(binding) }
+        } else {
+            pageError = message
+        }
+        refreshIssues()
+    }
+    private func bindingIssue(_ binding: AppBinding) -> String? {
+        let id = binding.id
+        if recordingID == id, !recordingError.isEmpty { return recordingError }
+        var reasons: [String] = []
+        if recordingID != id,let error = hotkeys.errors[id] { reasons.append(Localization.refresh(error)) }
+        if let status = bindingStatus[id],status.kind == .error,!status.message.isEmpty { reasons.append(status.message) }
+        if binding.selectedEdge == .top,!store.hoverSettings.topEnabled {
+            reasons.append(L("顶部收放已关闭。此绑定保留原位置，但不会自动收起。已收起的窗口仍可召回；可在下拉框选择其他位置，或到“通用”开启顶部收放。"))
+        }
+        return reasons.isEmpty ? nil:reasons.joined(separator:" ")
+    }
+    private func refreshIssues() {
+        guard currentSection == 0 else {
+            footer.display(pageError.isEmpty ? nil:pageError)
+            return
+        }
+        // Keep the chosen row selected while other apps report errors.
+        if let id = selectedIssue,issueBorders[id]?.isHidden != false { selectedIssue = nil }
+        if selectedIssue == nil {
+            selectedIssue = store.bindings.first { issueBorders[$0.id]?.isHidden == false }?.id
+        }
+        for (id,border) in issueBorders { border.isCurrent = pageError.isEmpty && id == selectedIssue }
+        if !pageError.isEmpty { footer.display(pageError); return }
+        if let id = selectedIssue,let binding = store.bindings.first(where:{$0.id == id}),
+           let reason = bindingIssue(binding) {
+            footer.display(L("{0}：{1}",binding.name,reason))
+        } else if let error = store.loadError {
+            footer.display(Localization.refresh(error))
+        } else if let binding = store.bindings.first(where:{ bindingStatus[$0.id]?.kind == .notice }),
+                  let notice = bindingStatus[binding.id] {
+            footer.display(L("{0}：{1}",binding.name,notice.message),kind:.notice)
+        } else {
+            footer.display(nil)
+        }
+    }
+    private func revealIssue() {
+        guard currentSection == 0,pageError.isEmpty,let id = selectedIssue,
+              let card = directionButtons[id]?.superview else { return }
+        window?.contentView?.layoutSubtreeIfNeeded()
+        card.scrollToVisible(card.bounds)
+    }
     func reload() {
         let section = currentSection
-        stopRecording(); shortcutButtons.removeAll(); directionButtons.removeAll(); triggerButtons.removeAll(); statusButtons.removeAll(); onBindingsChanged?()
+        stopRecording(); shortcutButtons.removeAll(); directionButtons.removeAll(); triggerButtons.removeAll(); issueBorders.removeAll(); onBindingsChanged?()
         for view in rows.arrangedSubviews { rows.removeArrangedSubview(view); view.removeFromSuperview() }
         rows.isHidden = store.bindings.isEmpty
         columnHeader.isHidden = store.bindings.isEmpty
         columnHeight?.constant = columnHeader.isHidden ? 0:16; columnSpacing?.constant = columnHeader.isHidden ? 0:6
         emptyState.isHidden = !store.bindings.isEmpty
-        reloadUndoNotice()
         for binding in store.bindings {
             let icon = NSImageView(image:NSWorkspace.shared.icon(forFile:binding.resolvedURL?.path ?? binding.path))
             icon.translatesAutoresizingMaskIntoConstraints = false
@@ -885,8 +1175,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             let name = ApplicationNameField(labelWithString:binding.name)
             name.font = .systemFont(ofSize:13.5,weight:.medium)
             name.lineBreakMode = .byTruncatingTail; name.usesSingleLineMode = true; name.cell?.wraps = false
-            name.identifier = NSUserInterfaceItemIdentifier(binding.id.uuidString)
-            name.addGestureRecognizer(NSClickGestureRecognizer(target:self,action:#selector(showNameHelp(_:))))
             name.toolTip = binding.name; name.setAccessibilityLabel(binding.name); name.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
             let shortcut = ActionButton("") { [weak self] in self?.record(binding.id) }
             shortcutButtons[binding.id] = shortcut; shortcut.font = .monospacedSystemFont(ofSize:11,weight:.medium); shortcut.isChip = true
@@ -894,13 +1182,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             let remove = ActionButton("") { [weak self] in self?.remove(binding.id) }
             remove.image = NSImage(systemSymbolName:"trash",accessibilityDescription:L("删除 {0}",binding.name))
             remove.setAccessibilityLabel(L("删除 {0}",binding.name)); remove.toolTip = L("删除绑定")
-            remove.iconSize = 10
+            remove.isDestructive = true
             let inactiveTop = binding.selectedEdge == .top && !store.hoverSettings.topEnabled
             let direction = DropdownButton(inactiveTop ? L("已停用"):binding.selectedEdge.title,action:{})
             directionButtons[binding.id] = direction
-            direction.toolTip = bindingStatus[binding.id].map { L("上次操作：")+$0.0 }
-            direction.hasError = false
-            direction.setAccessibilityHelp(bindingStatus[binding.id]?.0)
             direction.isChip = true; direction.font = .systemFont(ofSize:11)
             direction.setAccessibilityLabel(L("隐藏位置：")+binding.selectedEdge.title)
             direction.actionBlock = { [weak self,weak direction] in if let direction { self?.showDirections(binding,from:direction) } }
@@ -910,28 +1195,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             trigger.setAccessibilityLabel(L("触发方式：{0}",binding.trigger.title))
             trigger.actionBlock = { [weak self,weak trigger] in if let trigger { self?.showTriggers(binding,from:trigger) } }
             for control in [shortcut,direction,trigger] {
-                control.translatesAutoresizingMaskIntoConstraints = false; control.heightAnchor.constraint(equalToConstant:28).isActive = true
+                control.translatesAutoresizingMaskIntoConstraints = false; control.heightAnchor.constraint(equalToConstant:Layout.bindingControlHeight).isActive = true
                 control.setContentCompressionResistancePriority(.defaultHigh,for:.horizontal)
             }
-            let status = ApplicationStatusButton(image:NSImage(systemSymbolName:"exclamationmark.circle",accessibilityDescription:L("收放状态说明"))!,target:self,action:#selector(showBindingHelp(_:)))
-            status.image = status.image?.withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize:11,weight:.regular))
-            status.imageScaling = .scaleProportionallyDown
-            status.isBordered = false; status.contentTintColor = .systemRed
-            status.identifier = NSUserInterfaceItemIdentifier(binding.id.uuidString)
-            statusButtons[binding.id] = status
-            let statusSlot = NSView(); statusSlot.translatesAutoresizingMaskIntoConstraints = false
-            status.translatesAutoresizingMaskIntoConstraints = false; statusSlot.addSubview(status)
-            NSLayoutConstraint.activate([
-                statusSlot.heightAnchor.constraint(equalToConstant:28),
-                status.centerYAnchor.constraint(equalTo:statusSlot.centerYAnchor),
-                status.centerXAnchor.constraint(equalTo:statusSlot.centerXAnchor),
-                status.widthAnchor.constraint(equalToConstant:14),status.heightAnchor.constraint(equalToConstant:22),
-                remove.heightAnchor.constraint(equalToConstant:22)
-            ])
-            updateBindingStatus(binding.id)
+            remove.heightAnchor.constraint(equalTo:remove.widthAnchor).isActive = true
             let card = GlassCard(); card.translatesAutoresizingMaskIntoConstraints = false
             card.heightAnchor.constraint(equalToConstant:44).isActive = true
-            let columns: [NSView] = [icon,name,direction,trigger,shortcut,statusSlot,remove]
+            let columns: [NSView] = [icon,name,direction,trigger,shortcut,remove]
             for (index,column) in columns.enumerated() {
                 column.translatesAutoresizingMaskIntoConstraints = false; card.addSubview(column)
                 NSLayoutConstraint.activate([
@@ -944,11 +1214,22 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                     column.leadingAnchor.constraint(equalTo:columns[index-1].trailingAnchor,constant:ApplicationRowLayout.gaps[index-1]).isActive = true
                 }
             }
+            let border = IssueBorder(title:"",target:self,action:#selector(selectIssue(_:)))
+            border.isBordered = false; border.focusRingType = .none
+            border.identifier = NSUserInterfaceItemIdentifier(binding.id.uuidString)
+            border.translatesAutoresizingMaskIntoConstraints = false
+            card.addSubview(border,positioned:.above,relativeTo:name)
+            NSLayoutConstraint.activate([
+                border.leadingAnchor.constraint(equalTo:card.leadingAnchor),border.trailingAnchor.constraint(equalTo:card.trailingAnchor),
+                border.topAnchor.constraint(equalTo:card.topAnchor),border.bottomAnchor.constraint(equalTo:card.bottomAnchor)
+            ])
+            issueBorders[binding.id] = border
+            updateBindingStatus(binding)
             remove.trailingAnchor.constraint(equalTo:card.trailingAnchor,constant:-ApplicationRowLayout.trailingInset).isActive = true
             rows.addArrangedSubview(card); card.widthAnchor.constraint(equalTo:rows.widthAnchor).isActive = true
         }
         reloadSettings(); reloadGeneral()
-        setStatus(store.loadError.map(Localization.refresh) ?? (hotkeys.errors.isEmpty ? "":L("部分快捷键被占用，点击对应快捷键重新设置。")))
+        pageError = ""
         navigate(to:section)
     }
     private func stepValue(_ setting: NumericSetting,_ delta: Double) {
@@ -957,8 +1238,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         let next = setting.normalized(setting.value(in:store.hoverSettings)+delta)
         do {
             try setting.save(next,to:store)
-            onBindingsChanged?(); setSettingsError("")
-        } catch { setSettingsError(error.localizedDescription) }
+            onBindingsChanged?(); setStatus("")
+        } catch { setStatus(error.localizedDescription) }
         updateSettings()
     }
     static func applicationPanel() -> NSOpenPanel {
@@ -985,36 +1266,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private func prepare(_ id: UUID, action: @escaping ()->Void) {
         stopRecording()
         if let onPrepareChange { onPrepareChange(id) { [weak self] success in
-            if success { action() } else { self?.setStatus(L("窗口尚未恢复，暂时不能更改绑定。请稍后重试。")) }
+            if success { action() } else { self?.setBindingStatus(id,L("窗口尚未恢复，暂时不能更改绑定。请稍后重试。"),.error) }
         } } else { action() }
-    }
-    private func reloadUndoNotice() {
-        undoTimer?.invalidate(); undoTimer = nil
-        for view in undoNotice.arrangedSubviews { undoNotice.removeArrangedSubview(view); view.removeFromSuperview() }
-        guard let pending = store.pendingRemoval,pending.expires > Date() else { undoNotice.isHidden = true; return }
-        undoNotice.isHidden = false
-        let text = label(L("已删除 {0}",pending.binding.name),12); text.textColor = Ink.mid
-        text.toolTip = text.stringValue
-        let undo = ActionButton(L("撤销")) { [weak self] in self?.undoRemoval() }
-        undo.isChip = true; undo.keyEquivalent = "z"; undo.keyEquivalentModifierMask = .command
-        undo.setAccessibilityLabel(L("撤销删除 {0}",pending.binding.name))
-        let row = NSStackView(views:[text,NSView(),undo]); row.alignment = .centerY; row.spacing = 8
-        text.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
-        undo.setContentCompressionResistancePriority(.required,for:.horizontal)
-        undoNotice.addArrangedSubview(row); row.widthAnchor.constraint(equalTo:undoNotice.widthAnchor).isActive = true
-        let timer = Timer(timeInterval:pending.expires.timeIntervalSinceNow,repeats:false) { [weak self] _ in self?.reloadUndoNotice() }
-        RunLoop.main.add(timer,forMode:.common); undoTimer = timer
-    }
-    private func undoRemoval() {
-        do {
-            guard let id = try store.undoRemoval() else { reloadUndoNotice(); return }
-            let finish: ()->Void = { [weak self] in
-                guard let self else { return }
-                self.hotkeys.reload(self.store.bindings); self.reload()
-                if let button = self.shortcutButtons[id] { self.window?.makeFirstResponder(button) }
-            }
-            if let onBindingRestored { onBindingRestored(id,finish) } else { finish() }
-        } catch { setStatus(error.localizedDescription) }
     }
     private func remove(_ id: UUID) {
         stopRecording(); closeOptions()
@@ -1023,38 +1276,33 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             onBindingRemoved?(id)
             bindingStatus.removeValue(forKey:id)
             hotkeys.reload(store.bindings); reload()
-        } catch { setStatus(error.localizedDescription) }
+        } catch { setBindingStatus(id,error.localizedDescription,.error) }
     }
-    func setBindingStatus(_ id: UUID,_ message: String,_ error: Bool) {
-        bindingStatus[id] = (Localization.refresh(message),error)
-        updateBindingStatus(id)
+    func setBindingStatus(_ id: UUID,_ message: String,_ kind: BindingStatusKind) {
+        guard let binding = store.bindings.first(where:{$0.id == id}) else { return }
+        let text = Localization.refresh(message)
+        if kind == .error && currentSection == 0 { pageError = "" }
+        bindingStatus[id] = (text,kind)
+        updateBindingStatus(binding)
+        if currentSection == 0 { refreshIssues() }
     }
-    private func statusMessage(_ id: UUID) -> String? {
-        if let binding = store.bindings.first(where:{$0.id == id}),binding.selectedEdge == .top,!store.hoverSettings.topEnabled {
-            return L("顶部收放已关闭。此绑定保留原位置，但不会自动收起。已收起的窗口仍可召回；可在下拉框选择其他位置，或到“通用”开启顶部收放。")
-        }
-        guard let status = bindingStatus[id],!status.0.isEmpty else { return nil }
-        return Localization.refresh(status.0)
+    private func updateBindingStatus(_ binding: AppBinding) {
+        let id = binding.id
+        let message = bindingIssue(binding)
+        let hint = message ?? bindingStatus[id]?.message
+        directionButtons[id]?.toolTip = bindingStatus[id]?.kind == .normal ? bindingStatus[id]?.message : nil
+        directionButtons[id]?.setAccessibilityHelp(hint)
+        let border = issueBorders[id]
+        border?.isHidden = message == nil
+        border?.setAccessibilityLabel(message.map { L("{0}：{1}",binding.name,$0) })
     }
-    private func updateBindingStatus(_ id: UUID) {
-        let message = statusMessage(id)
-        let inactive = store.bindings.first(where:{$0.id == id}).map { $0.selectedEdge == .top && !store.hoverSettings.topEnabled } ?? false
-        let noteworthy = inactive || bindingStatus[id]?.1 == true || bindingStatus[id].map { Localization.refresh($0.0).contains(L("实际露出")) } == true
-        directionButtons[id]?.hasError = false
-        directionButtons[id]?.toolTip = message
-        directionButtons[id]?.setAccessibilityHelp(message)
-        statusButtons[id]?.isHidden = !noteworthy
-        statusButtons[id]?.toolTip = message
-        statusButtons[id]?.setAccessibilityLabel(L("收放状态说明：")+(message ?? ""))
-    }
-    @objc private func showNameHelp(_ sender: NSClickGestureRecognizer) {
-        guard let view = sender.view, let key = view.identifier?.rawValue, let id = UUID(uuidString:key),
-              statusButtons[id]?.isHidden == false, let message = statusMessage(id) else { return }
-        showHelp(message,from:view)
-    }
-    @objc private func showBindingHelp(_ sender: NSButton) {
-        guard let key = sender.identifier?.rawValue,let id = UUID(uuidString:key),let message = statusMessage(id) else { return }
-        showHelp(message,from:sender)
+    @objc private func selectIssue(_ sender: IssueBorder) {
+        guard !sender.isHidden,let key = sender.identifier?.rawValue,let id = UUID(uuidString:key) else { return }
+        selectedIssue = id
+        pageError = ""
+        refreshIssues()
+        // A longer explanation can take a second line at the bottom.
+        revealIssue()
     }
     func showDirections(_ binding: AppBinding,from anchor: NSView) {
         let edges = WindowEdge.available(topEnabled:store.hoverSettings.topEnabled)
@@ -1077,7 +1325,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             try store.setShortcut(trigger == .hover ? nil : binding.shortcut,for:id,shortcutOnly:trigger == .keyboard)
             hotkeys.reload(store.bindings); reload()
             if showsKeyboardFocus,let button = triggerButtons[id] { window?.makeFirstResponder(button) }
-        } catch { setStatus(error.localizedDescription) }
+        } catch { setBindingStatus(id,error.localizedDescription,.error) }
     }
     private func showPicker(_ titles: [String],selected: Int,from anchor: NSView,label: String,onSelect: @escaping (Int)->Void) {
         stopRecording()
@@ -1092,7 +1340,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         let height = CGFloat(titles.count)*rowHeight + padding*2
         let panel = NSPanel(contentRect:NSRect(x:0,y:0,width:width,height:height),styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
         panel.isOpaque = false; panel.backgroundColor = .clear; panel.hasShadow = true
-        panel.level = .popUpMenu; panel.appearance = NSAppearance(named:.darkAqua)
+        panel.level = .popUpMenu
         panel.isReleasedWhenClosed = false; panel.hidesOnDeactivate = true
         let surface = PickerSurface(frame:NSRect(x:0,y:0,width:width,height:height))
         surface.autoresizingMask = [.width,.height]
@@ -1174,7 +1422,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         prepare(id) { [weak self] in
             guard let self else { return }
             do { try self.store.configure(id,edge:edge,windowTitle:nil,changeWindow:true); self.bindingStatus.removeValue(forKey:id); self.reload(); if self.showsKeyboardFocus,let button = self.directionButtons[id] { self.window?.makeFirstResponder(button) } }
-            catch { self.setStatus(error.localizedDescription) }
+            catch { self.setBindingStatus(id,error.localizedDescription,.error) }
         }
     }
     func showPermissionNeeded() { permissionButton.isHidden = false; showApps() }
@@ -1193,6 +1441,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         guard let window,window.attachedSheet == nil,let button = shortcutButtons[id] else { return }
         showApps(); setStatus("")
         hotkeys.suspend(); onRecordingChanged?(true); recordingID = id; recorderButton = button
+        if let binding = store.bindings.first(where:{$0.id == id}) { updateBindingStatus(binding) }
+        refreshIssues()
+        button.hasError = false
         button.isRecordingShortcut = true
         button.title = L("● 录制"); button.toolTip = L("Esc 取消，Delete 清除")
         button.setAccessibilityLabel(L("正在录制快捷键")); button.setAccessibilityHelp(button.toolTip)
@@ -1230,15 +1481,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         if let button = shortcutButtons[id] { window?.makeFirstResponder(button) }
     }
     private func stopRecording() {
-        guard let id = recordingID else { return }
+        guard recordingID != nil else { return }
         if let monitor { NSEvent.removeMonitor(monitor) }; monitor = nil
         recordingTimer?.invalidate(); recordingTimer = nil; recordingPulse = false
         hotkeys.reload(store.bindings)
+        recordingError = ""
         recorderButton?.isRecordingShortcut = false
-        if let button = recorderButton,let binding = store.bindings.first(where:{$0.id == id}) {
-            updateShortcutButton(button,binding:binding)
-        }
         recorderButton = nil; recordingID = nil
+        for binding in store.bindings {
+            if let button = shortcutButtons[binding.id] { updateShortcutButton(button,binding:binding) }
+            updateBindingStatus(binding)
+        }
         onRecordingChanged?(false); setStatus("")
     }
     func windowDidBecomeKey(_ notification: Notification) { reloadGeneral() }

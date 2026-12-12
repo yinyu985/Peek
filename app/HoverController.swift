@@ -3,16 +3,19 @@ import AppKit
 // AppKit and AX run on different queues. Use WindowServer button state so
 // window writes also stop when a drag starts between two Hover samples.
 enum PointerInteraction {
+    static var releaseDelay: TimeInterval {
+        max(0,0.2-CGEventSource.secondsSinceLastEventType(.combinedSessionState,eventType:.leftMouseUp))
+    }
     static var isBusy: Bool {
         CGEventSource.buttonState(.combinedSessionState,button:.left) ||
         CGEventSource.buttonState(.combinedSessionState,button:.right) ||
         CGEventSource.buttonState(.combinedSessionState,button:.center) ||
-        CGEventSource.secondsSinceLastEventType(.combinedSessionState,eventType:.leftMouseUp) < 0.2
+        releaseDelay > 0
     }
 }
-// Dock hosts Launchpad and Mission Control. Large visible Dock surfaces are
-// a conservative stop signal; ordinary Dock strips and menus do not qualify.
 enum SystemInterface {
+    private static let dockLayer = CGWindowLevelForKey(.dockWindow)
+
     static func isHotCorner(_ point: CGPoint) -> Bool {
         var displays = [CGDirectDisplayID](repeating:0,count:32)
         var count: UInt32 = 0
@@ -30,8 +33,14 @@ enum SystemInterface {
     static var isPresented: Bool {
         guard let list = ApplicationHoverArea.visibleWindows() else { return true }
         let dockPIDs = Set(NSRunningApplication.runningApplications(withBundleIdentifier:"com.apple.dock").map(\.processIdentifier))
+        return hasSystemOverlay(in:list,dockPIDs:dockPIDs)
+    }
+    static func hasSystemOverlay(in list: [[String:Any]],dockPIDs: Set<pid_t>) -> Bool {
         for info in list {
+            // The auto-hidden Dock can briefly occupy the entire display in
+            // WindowServer. Its own layer is not Mission Control or Launchpad.
             guard let pid = info[kCGWindowOwnerPID as String] as? NSNumber,dockPIDs.contains(pid.int32Value),
+                  (info[kCGWindowLayer as String] as? NSNumber)?.int32Value != dockLayer,
                   (info[kCGWindowAlpha as String] as? Double ?? 1) > 0,
                   let bounds = info[kCGWindowBounds as String] as? [String:Any],
                   let frame = CGRect(dictionaryRepresentation:bounds as CFDictionary) else { continue }
@@ -56,8 +65,14 @@ struct HoverWindow {
     // A saved recovery can provide an explicit recall entry even when the
     // live visibility is unknown. Never treat this as confirmed hidden state.
     var recallPending = false
+    var manuallyMinimized = false
     var completedHoverReveal = false
-    var requiresRecall: Bool { hidden || recallPending }
+    var completedMenuReveal = false
+    var requiresRecall: Bool { hidden || recallPending || manuallyMinimized }
+    func allowsHover(topEnabled: Bool) -> Bool {
+        // A saved segment without a live target is only a launch/reopen shortcut.
+        edge != .top || topEnabled || (identity != nil && (hidden || recallPending))
+    }
     // Use the window's segment, not the whole display edge. Half-open spans
     // keep adjoining windows from sharing a trigger at their common boundary.
     func containsTrigger(_ pointer: CGPoint) -> Bool {
@@ -182,6 +197,11 @@ final class HoverController {
         guard settings.enabled,bindings[window.id] != nil else { return }
         guard settings.allowSpaceSwitch || window.onCurrentSpace else { remove(window.id); return }
         let previous = windows.updateValue(window,forKey:window.id)
+        if window.completedMenuReveal {
+            // Start a new visit. Leaving the window to click its menu item must not hide it again.
+            trackers[window.id] = HoverTracker()
+            pendingReveals.remove(window.id)
+        }
         if window.automaticHideDeferred,var tracker = trackers[window.id] {
             tracker.outsideSince = nil; tracker.fired = false; tracker.entered = true
             trackers[window.id] = tracker
@@ -200,7 +220,8 @@ final class HoverController {
             updateTimer(); return
         }
         // Geometry refreshes must not restart dwell timers or lose leave tracking.
-        if !hoverRevealed,let previous, previous.hidden == window.hidden, previous.recallPending == window.recallPending, previous.edge == window.edge,
+        if !hoverRevealed,let previous, previous.hidden == window.hidden, previous.recallPending == window.recallPending,
+           previous.manuallyMinimized == window.manuallyMinimized,previous.edge == window.edge,
            previous.screen == window.screen, previous.identity == window.identity,
            previous.onCurrentSpace == window.onCurrentSpace { return }
         var tracker = HoverTracker(); tracker.update(hidden:window.requiresRecall)
@@ -263,7 +284,7 @@ final class HoverController {
         let frontPID = foregroundProvider()
         let candidates = bindingOrder.filter { id in
             !awaitingGeometry.contains(id) && windows[id].map { window in
-                (settings.topEnabled || window.edge != .top || window.requiresRecall) && window.containsTrigger(pointer)
+                window.allowsHover(topEnabled:settings.topEnabled) && window.containsTrigger(pointer)
             } == true
         }
         if edgeOwner.map({ candidates.contains($0) }) != true {
@@ -282,7 +303,7 @@ final class HoverController {
             guard let window = windows[id],!awaitingGeometry.contains(id),var tracker = trackers[id] else { continue }
             // Disabling the experiment still permits recall of an owned hidden
             // window, but must never enqueue another top hide.
-            guard settings.topEnabled || window.edge != .top || window.requiresRecall else { continue }
+            guard window.allowsHover(topEnabled:settings.topEnabled) else { continue }
             if !window.requiresRecall,window.onCurrentSpace,window.edge == .top,settings.topHideMode == .appHide,
                let pid = window.pid,!window.containsOpenArea(pointer),!window.containsTrigger(pointer) {
                 if !readApplicationWindows {

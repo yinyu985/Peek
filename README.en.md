@@ -13,7 +13,7 @@ Peek is a lightweight window utility for macOS. Choose a hide position for each 
 - **Two ways to trigger**: choose **Hover only**, **Keys only**, or **Both** for each app. Hover only needs no shortcut; switch the trigger in the app row.
 - **Auto show and hide**: hover over the window's segment of the screen edge to show it. Move away to hide it after the hide delay. Windows sharing an edge do not all appear at once.
 - **Keep a visible strip**: choose 0–100 logical pixels for the left, right, and bottom edges. The default is 8.
-- **Keep window sizes**: restored windows align with the selected edge. Peek respects subsequent dragging and resizing.
+- **Keep window sizes**: Peek keeps the current window size. Dragging a window does not change its assigned edge.
 - **Set your own timing**: adjust delays and movement durations, or turn off automatic behavior and use shortcuts alone.
 - **Top edge (experimental)**: minimize one window or hide the entire application, then hover over its top edge segment to restore it.
 - **Optional desktop switching**: recalling a window can switch to its desktop by default. Turn this off to act only on the current desktop.
@@ -32,7 +32,7 @@ General contains language, launch at login, menu bar visibility, launch triggers
 
 <img src="docs/images/general.png" width="600" alt="Peek General page: language, launch at login, menu bar icon, top edge hiding, and desktop switching">
 
-*Images show the current Chinese interface. The images use example settings; General shows the enabled top-edge hiding option. Choose English in General → Language to use the English interface.*
+*Peek follows the macOS light or dark appearance. These screenshots show the Chinese interface in light mode with example settings and top edge hiding enabled. Choose English in General → Language to use the English interface.*
 
 ## Installation
 
@@ -45,7 +45,9 @@ Requires **macOS 13 or later**. Supports Apple Silicon and Intel.
 2. Open the DMG and drag **Peek** into the **Applications** folder beside it.
 3. Open Peek from Applications. If macOS blocks it, follow the steps below.
 
-Before updating, quit the old version. Then drag in the new version and choose Replace.
+Peek checks GitHub for updates daily by default. In **About**, you can turn off **Automatically check for updates** or click **Check for Updates** at any time.
+
+A green dot next to **About** means an update is available. Click **Download Update** to get the DMG for your Mac. Quit the old version, drag in the new version, and choose Replace.
 
 ### First launch: macOS security prompt
 
@@ -90,15 +92,17 @@ With Hide application, moving the pointer into another visible window, image vie
 
 Hover over the screen's top edge segment corresponding to the original window width, or press its shortcut to restore it. Leaving the window and the path from the top edge hides it after the hide delay. Moving through the menu bar into the window keeps it open. No separate title bar is needed. Peek remembers each application’s successful recall method and uses it directly next time, including after a restart. WeChat uses the system reopen request directly. Show and hide delays apply to both modes; macOS controls the transitions, so Peek's show and hide durations do not apply. Changing modes restores an already hidden window using its previous mode, then uses the new mode on the next hide.
 
-Turning it off removes Top from direction menus. Existing top bindings show Disabled and can be changed to another direction. Windows already hidden by Peek can still be restored. Peek does not automatically restore windows you minimized or applications you hid yourself. Click the exclamation mark beside the switch for details.
+Turning it off removes Top from direction menus. Existing top bindings show Disabled and can be changed to another direction. Hovering at the top can still restore windows hidden by Peek. It won’t launch an app or reopen a closed window. If you minimize a window yourself, you can bring it back with its shortcut, by choosing the app in the Peek menu, or by hovering over its enabled edge segment. If you hide the entire app yourself, show it from the Dock first. Click the exclamation mark beside the switch for details.
 
-The red exclamation mark at the far right of an application row explains failed operations, disabled directions, or window position limits.
+A red border marks each app with an issue. Click the icon, name, or empty space inside the border to see the reason at the bottom of the panel. Click the message to read it in full.
 
 Bindings, shortcuts, and saved edge segments remain after the target app quits. Under **General → When an app isn’t running**, choose **Launch with shortcut**, **Launch on hover**, or **Do nothing** (the default). This applies to all bindings. Shortcut launch uses the app’s assigned shortcut. Hover launch requires automatic behavior, a binding that allows hover, and a saved edge segment. Apps that are already running use their usual triggers.
 
-Peek restores the saved layout and hidden state only to the same live window. You can resize the main window at any time. Peek remembers its new size when you release the mouse and hides it as usual when the pointer leaves. If the app restarts or recreates its window, Peek uses the latest width and height to find it again. A differently sized login window stays visible while Peek waits for the main window.
+When WeChat is tucked against the left, right, or bottom edge, click its menu bar icon to bring the window back.
 
-Peek reserves a 16×16pt area at each screen corner for system Hot Corners. Automatic behavior pauses when a large Dock interface, such as Launchpad or Mission Control, is detected. Detection still needs validation across macOS versions.
+You can resize the main window at any time. Peek remembers its size when you release the mouse and hides it when the pointer leaves. After an app restarts, Peek recognizes its main window and keeps its current size. A fixed-size login window with a different size stays visible while Peek waits. If automatic hiding has not resumed, click the window you want to hide and press its assigned shortcut once.
+
+Peek reserves a 16×16pt area at each screen corner for system Hot Corners. You can still reveal a window when the Dock slides out on the same edge. Peek pauses automatic actions when it detects Launchpad or Mission Control.
 
 ### Recommended: assign the target app to All Desktops
 
@@ -117,8 +121,10 @@ Choose **简体中文** or **English** in General → Language. Pages, menus, he
 
 New configurations have top edge hiding off and desktop switching on. Updates preserve your existing switch choices.
 
+Click the Peek icon in the menu bar, then choose an app to bring its window to the front. Choosing it again keeps the window open. Each row shows the assigned shortcut or “Hover only”. You can click either kind of row to launch an app, even when **When an app isn’t running** is set to **Do nothing**.
+
 General also contains launch at login and menu bar visibility. Press **⌘W**, click the close button, or hide Peek to close its settings window and remove its running Dock icon. Shortcuts and automatic behavior keep working; you do not need to quit. Choose Open Peek from the menu bar or reopen Peek.app in Finder to restore settings and the Dock icon. Peek does not change icons you have pinned to the Dock.
 
 **Troubleshooting:** Peek logs window requests, wait times, outcomes, and failure reasons locally in `~/Library/Logs/Peek/`. It keeps the latest seven UTC dates. When reporting an issue, share the entries around the time it occurred. Logs include application identifiers and window geometry, but not window titles or typed text. Review them before sharing.
 
-**Compatibility:** Desktop switching has been checked between ordinary desktops on a single display. Recall is not guaranteed for every application, full-screen Space, multiple displays, or Stage Manager. Exit full screen before using Peek. The bottom edge uses Visible strip, but some applications require a taller title bar to stay visible. In that case, the status explanation shows the actual exposed height.
+**Compatibility:** Desktop switching has been checked between ordinary desktops on a single display. Recall is not guaranteed for every application, full-screen Space, multiple displays, or Stage Manager. Exit full screen before using Peek. Some apps keep part of the title bar visible at the bottom. To show less of the window, try the left or right edge.
