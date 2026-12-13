@@ -82,7 +82,7 @@ private enum Layout {
     static let settingsControlHeight: CGFloat = 24
     static let bindingControlHeight: CGFloat = 26
     static let rowHeight: CGFloat = 30
-    static let generalRowHeight: CGFloat = 26
+    static let generalRowHeight: CGFloat = 24
     static let rowSpacing: CGFloat = 2
     static let cardInset: CGFloat = 8
     static let pageInset: CGFloat = 12
@@ -523,10 +523,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private let updateProgress = NSProgressIndicator()
     private lazy var updateButton = ActionButton(L("检查更新")) { [weak self] in
         guard let self else { return }
-        if case .available(let release) = self.updates.state {
-            NSWorkspace.shared.open(release.destination)
-        } else {
-            self.updates.check()
+        switch self.updates.state {
+        case .available(let release):
+            if release.hasInstaller { self.updates.download() }
+            else { NSWorkspace.shared.open(release.destination) }
+        case .ready, .unwritable: self.updates.install()
+        default: self.updates.check()
         }
     }
     private let rows = TopAlignedStack()
@@ -573,8 +575,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private var selectionMonitor: Any?
     private var spaceHelpPopover: NSPopover?
     func closeOptions() { closeSelection(); spaceHelpPopover?.close() }
-    private var permissionButton: ActionButton!
-    private var permissionTimer: Timer?
+    private lazy var permissionButton = ActionButton("") { [weak self] in self?.openAccessibility() }
+    private var lastPermission: Bool?
     private var monitor: Any?
     private var recordingID: UUID?
     private(set) var lastPanel: NSOpenPanel?
@@ -594,15 +596,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         window.isRestorable = false
         super.init(window:window); window.delegate = self; window.center()
         build(); window.setContentSize(NSSize(width:600,height:340)); reload(); showApps()
-        let timer = Timer(timeInterval:1,repeats:true) { [weak self] _ in
-            guard let self,self.window?.isVisible == true else { return }
-            self.permissionButton?.isHidden = AXIsProcessTrusted()
-        }
-        RunLoop.main.add(timer,forMode:.common); permissionTimer = timer
     }
     required init?(coder: NSCoder) { nil }
     deinit {
-        permissionTimer?.invalidate(); recordingTimer?.invalidate()
+        recordingTimer?.invalidate()
         if let monitor { NSEvent.removeMonitor(monitor) }
         if let selectionMonitor { NSEvent.removeMonitor(selectionMonitor) }
     }
@@ -683,15 +680,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         let header = NSStackView(views:[label(L("应用"),20,.semibold),NSView(),add]); header.orientation = .horizontal
         for stack in [rows,settingsRows,generalRows] { stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = Layout.rowSpacing }
         rows.spacing = 4
-        permissionButton = ActionButton(L("开启窗口控制")) { [weak self] in self?.openAccessibility() }
-        permissionButton.isChip = true
-        permissionButton.isHidden = AXIsProcessTrusted()
         let emptyTitle = label(L("尚未添加应用"),14,.medium); emptyTitle.textColor = Ink.hi
         let emptyHelp = NSTextField(wrappingLabelWithString:L("点击“新增应用”，选择隐藏位置和触发方式。"))
         emptyHelp.font = .systemFont(ofSize:12); emptyHelp.textColor = Ink.mid
         emptyState.orientation = .vertical; emptyState.alignment = .leading; emptyState.spacing = 8
         emptyState.addArrangedSubview(emptyTitle); emptyState.addArrangedSubview(emptyHelp)
-        buildSection(mainPage,views:[header,emptyState,rows,permissionButton])
+        buildSection(mainPage,views:[header,emptyState,rows])
         buildSection(settingsPage,views:[label(L("收放"),20,.semibold),settingsRows])
         buildSection(generalPage,views:[label(L("通用"),20,.semibold),settingsCard(generalRows)])
         buildAbout()
@@ -763,13 +757,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         updates.automatic = sender.state == .on
     }
     private func refreshUpdateStatus() {
-        var available: PeekRelease?
-        var checking = false
+        let available = updates.state.release
+        let busy = updates.state.busy
+        var action = L("检查更新")
         updateStatus.textColor = Ink.mid
         switch updates.state {
         case .idle: updateStatus.stringValue = L("软件更新")
         case .checking:
-            checking = true
             updateStatus.stringValue = L("正在检查更新…")
         case .current:
             updateStatus.stringValue = L("暂无可用更新")
@@ -778,15 +772,34 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             updateStatus.stringValue = L("检查失败，请重试")
             updateStatus.textColor = Ink.danger
         case .available(let release):
-            available = release
+            action = release.hasInstaller ? L("下载更新"):L("查看发布页")
             updateStatus.stringValue = L("发现新版本 {0}",release.version)
+        case .downloading(let release):
+            action = L("下载更新")
+            updateStatus.stringValue = L("正在下载 {0}…",release.version)
+        case .downloadFailed:
+            updateStatus.stringValue = L("下载或校验失败，请重试")
+            updateStatus.textColor = Ink.danger
+        case .ready(let release):
+            action = L("安装并重启")
+            updateStatus.stringValue = L("{0} 已下载，可以安装",release.version)
+        case .installing:
+            action = L("安装并重启")
+            updateStatus.stringValue = L("正在验证和安装更新…")
+        case .installFailed:
+            updateStatus.stringValue = L("安装失败，已保留原版")
+            updateStatus.textColor = Ink.danger
+        case .unwritable:
+            action = L("安装并重启")
+            updateStatus.stringValue = L("请将 Peek 移到可写的应用程序目录")
+            updateStatus.textColor = Ink.danger
         }
         updateStatus.toolTip = updateStatus.stringValue
-        updateProgress.isHidden = !checking
-        if checking { updateProgress.startAnimation(nil) } else { updateProgress.stopAnimation(nil) }
-        updateButton.isEnabled = !checking
+        updateProgress.isHidden = !busy
+        if busy { updateProgress.startAnimation(nil) } else { updateProgress.stopAnimation(nil) }
+        updateButton.isEnabled = !busy
         updateButton.isPrimary = available != nil
-        updateButton.title = available.map { $0.hasInstaller ? L("下载更新"):L("查看发布页") } ?? L("检查更新")
+        updateButton.title = action
         updateButton.toolTip = available?.destination.absoluteString
         updateButton.invalidateIntrinsicContentSize()
         updateBadge.isHidden = available == nil
@@ -820,7 +833,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             let gap = scroll.topAnchor.constraint(equalTo:columnHeader.bottomAnchor,constant:6); columnSpacing = gap
             NSLayoutConstraint.activate([height,columnHeader.topAnchor.constraint(equalTo:headerArea.bottomAnchor,constant:18),columnHeader.leadingAnchor.constraint(equalTo:scroll.leadingAnchor),columnHeader.trailingAnchor.constraint(equalTo:scroll.trailingAnchor)])
             contentTop = gap
-        } else { contentTop = scroll.topAnchor.constraint(equalTo:headerArea.bottomAnchor,constant:18) }
+        } else { contentTop = scroll.topAnchor.constraint(equalTo:headerArea.bottomAnchor,constant:page === generalPage ? 10:18) }
         NSLayoutConstraint.activate([
             headerArea.topAnchor.constraint(equalTo:page.topAnchor,constant:40),
             headerArea.leadingAnchor.constraint(equalTo:page.leadingAnchor,constant:Layout.pageInset),
@@ -877,13 +890,25 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             toggle.trailingAnchor.constraint(equalTo:row.trailingAnchor,constant:stack === generalRows ? -24:0),toggle.centerYAnchor.constraint(equalTo:row.centerYAnchor)
         ])
         if spaceHelp || topHelp {
-            let info = NSButton(image:NSImage(systemSymbolName:"info.circle",accessibilityDescription:topHelp ? L("顶部收放说明"):L("桌面切换说明"))!,target:self,action:topHelp ? #selector(showTopHelp(_:)):#selector(showSpaceHelp(_:)))
-            info.isBordered = false; info.contentTintColor = Ink.mid
-            info.setAccessibilityLabel(topHelp ? L("顶部收放说明"):L("桌面切换说明"))
-            info.toolTip = topHelp ? L("顶部可最小化窗口或隐藏整个应用。点击查看影响范围和动画说明。"):L("关闭：只在当前桌面收放。开启：允许激活窗口时切换到它所在的桌面，不搬动窗口的桌面归属。推荐把应用分配给所有桌面。")
-            info.translatesAutoresizingMaskIntoConstraints = false; row.addSubview(info)
-            NSLayoutConstraint.activate([info.trailingAnchor.constraint(equalTo:row.trailingAnchor),info.centerYAnchor.constraint(equalTo:row.centerYAnchor),info.widthAnchor.constraint(equalToConstant:18),info.heightAnchor.constraint(equalToConstant:22)])
+            addGeneralHelp(to:row,
+                label:topHelp ? L("顶部收放说明"):L("桌面切换说明"),
+                toolTip:topHelp ? L("顶部可最小化窗口或隐藏整个应用。点击查看影响范围和动画说明。"):L("关闭：只在当前桌面收放。开启：允许激活窗口时切换到它所在的桌面，不搬动窗口的桌面归属。推荐把应用分配给所有桌面。"),
+                action:topHelp ? #selector(showTopHelp(_:)):#selector(showSpaceHelp(_:)))
         }
+    }
+    private func addGeneralHelp(to row: NSView,label: String,toolTip: String,action: Selector) {
+        let info = NSButton(image:NSImage(systemSymbolName:"info.circle",accessibilityDescription:label)!,target:self,action:action)
+        info.isBordered = false; info.contentTintColor = Ink.mid
+        info.setAccessibilityLabel(label)
+        info.toolTip = toolTip
+        info.setAccessibilityHelp(toolTip)
+        info.translatesAutoresizingMaskIntoConstraints = false; row.addSubview(info)
+        NSLayoutConstraint.activate([
+            info.trailingAnchor.constraint(equalTo:row.trailingAnchor),
+            info.centerYAnchor.constraint(equalTo:row.centerYAnchor),
+            info.widthAnchor.constraint(equalToConstant:18),
+            info.heightAnchor.constraint(equalToConstant:22)
+        ])
     }
     @objc private func showTopHelp(_ sender: NSButton) {
         showHelp(L("macOS 和许多应用会限制窗口移出屏幕顶部。\n\n最小化窗口：只收起绑定窗口。隐藏整个应用：同一应用的所有窗口一起隐藏，恢复时将绑定窗口置前，保留原位置和尺寸。\n\n两种方式都通过顶部对应区段或快捷键恢复，鼠标移开后按离开延迟收起。停留和离开延迟有效；过渡由 macOS 控制，不使用 Peek 的展开、收起时长。\n\n关闭后，位置菜单移除“顶部”，已有顶部绑定暂停收起，已收起的窗口仍可召回。"),from:sender)
@@ -972,7 +997,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         settingsRows.addArrangedSubview(rhythm)
         rhythm.widthAnchor.constraint(equalTo:settingsRows.widthAnchor).isActive = true
     }
-    @discardableResult private func addGeneralPickerRow(_ title: String,button: DropdownButton,width: CGFloat) -> NSStackView {
+    @discardableResult private func addGeneralButtonRow(_ title: String,button: ActionButton,width: CGFloat) -> NSStackView {
         let caption = label(title,13); caption.textColor = Ink.mid
         let row = NSStackView(views:[caption,NSView(),button]); row.orientation = .horizontal; row.alignment = .centerY
         row.edgeInsets = NSEdgeInsets(top:0,left:0,bottom:0,right:24)
@@ -985,7 +1010,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
     private func reloadGeneral() {
         if !generalRows.arrangedSubviews.isEmpty { updateGeneral(); return }
-        for view in generalRows.arrangedSubviews { generalRows.removeArrangedSubview(view); view.removeFromSuperview() }
         let language = DropdownButton(Localization.language.title,action:{})
         language.isChip = true; language.setAccessibilityLabel(L("语言"))
         language.actionBlock = { [weak self,weak language] in
@@ -996,7 +1020,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                 self.onLanguageChanged?()
             }
         }
-        addGeneralPickerRow(L("语言"),button:language,width:104)
+        addGeneralButtonRow(L("语言"),button:language,width:104)
         let appearance = DropdownButton(store.appearance.title,action:{})
         appearance.isChip = true; appearance.setAccessibilityLabel(L("外观"))
         appearance.actionBlock = { [weak self,weak appearance] in
@@ -1010,7 +1034,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                 choice.apply()
             }
         }
-        addGeneralPickerRow(L("外观"),button:appearance,width:104)
+        addGeneralButtonRow(L("外观"),button:appearance,width:104)
         let state = SMAppService.mainApp.status
         addSwitchRow(L("开机自启"),isOn:state == .enabled || state == .requiresApproval,action:#selector(loginChanged(_:)),to:generalRows)
         addSwitchRow(L("在菜单栏显示图标"),isOn:store.menuBarIconVisible,action:#selector(menuBarIconChanged(_:)),to:generalRows)
@@ -1028,7 +1052,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                 self.updateGeneral()
             }
         }
-        addGeneralPickerRow(launchLabel,button:launch,width:156)
+        addGeneralButtonRow(launchLabel,button:launch,width:156)
         addSwitchRow(L("顶部收放（实验）"),isOn:store.hoverSettings.topEnabled,action:#selector(topEnabledChanged(_:)),to:generalRows,topHelp:true)
         let mode = DropdownButton(store.hoverSettings.topHideMode.title,action:{})
         modeButton = mode
@@ -1043,22 +1067,21 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                 self.reloadGeneral()
             }
         }
-        let modeRow = addGeneralPickerRow(L("顶部收起方式"),button:mode,width:156)
-        let modeInfo = NSButton(image:NSImage(systemSymbolName:"info.circle",accessibilityDescription:L("顶部收起方式说明"))!,target:self,action:#selector(showTopModeHelp(_:)))
-        modeInfo.isBordered = false; modeInfo.contentTintColor = Ink.mid
-        modeInfo.setAccessibilityLabel(L("顶部收起方式说明"))
-        modeInfo.toolTip = L("多窗口应用建议使用最小化；隐藏应用会同时隐藏它的所有窗口。")
-        modeInfo.translatesAutoresizingMaskIntoConstraints = false; modeRow.addSubview(modeInfo)
-        NSLayoutConstraint.activate([modeInfo.trailingAnchor.constraint(equalTo:modeRow.trailingAnchor),modeInfo.centerYAnchor.constraint(equalTo:modeRow.centerYAnchor),modeInfo.widthAnchor.constraint(equalToConstant:18),modeInfo.heightAnchor.constraint(equalToConstant:22)])
+        let modeRow = addGeneralButtonRow(L("顶部收起方式"),button:mode,width:156)
+        addGeneralHelp(to:modeRow,label:L("顶部收起方式说明"),
+            toolTip:L("多窗口应用建议使用最小化；隐藏应用会同时隐藏它的所有窗口。"),
+            action:#selector(showTopModeHelp(_:)))
         addSwitchRow(L("允许切换桌面"),isOn:store.hoverSettings.allowSpaceSwitch,action:#selector(spaceSwitchChanged(_:)),to:generalRows,spaceHelp:true)
         do {
             let hint = label(L("请在系统设置的登录项中允许 Peek。"),11); hint.textColor = .secondaryLabelColor; hint.identifier = NSUserInterfaceItemIdentifier("loginHint"); generalRows.addArrangedSubview(hint)
             let openLogin = ActionButton(L("打开登录项设置")) { SMAppService.openSystemSettingsLoginItems() }
             openLogin.isChip = true; openLogin.identifier = NSUserInterfaceItemIdentifier("loginHint"); generalRows.addArrangedSubview(openLogin)
         }
+        addPermissionRow()
         updateGeneral()
     }
     private func updateGeneral() {
+        refreshPermission(AXIsProcessTrusted())
         let state = SMAppService.mainApp.status
         let states: [(Selector,Bool)] = [
             (#selector(loginChanged(_:)),state == .enabled || state == .requiresApproval),
@@ -1440,7 +1463,37 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             catch { self.setBindingStatus(id,error.localizedDescription,.error) }
         }
     }
-    func showPermissionNeeded() { permissionButton.isHidden = false; showApps() }
+    private func addPermissionRow() {
+        permissionButton.isChip = true
+        permissionButton.isSecondary = true
+        let row = addGeneralButtonRow(L("辅助功能"),button:permissionButton,width:104)
+        addGeneralHelp(to:row,label:L("为什么需要辅助功能权限？"),
+            toolTip:permissionExplanation,action:#selector(showPermissionHelp(_:)))
+    }
+
+    func refreshPermission(_ granted: Bool) {
+        guard lastPermission != granted else { return }
+        lastPermission = granted
+        let status = granted ? L("已授权"):L("未授权")
+        permissionButton.title = granted ? L("查看"):L("授权")
+        permissionButton.isPrimary = !granted
+        permissionButton.needsDisplay = true
+        permissionButton.setAccessibilityLabel(L("{0}：{1}",L("辅助功能"),permissionButton.title))
+        permissionButton.setAccessibilityValue(status)
+    }
+
+    private var permissionExplanation: String {
+        L("Peek 需要辅助功能权限才能移动其他应用的窗口，帮你把窗口收起到屏幕边缘，或在需要时唤回。")
+    }
+
+    @objc private func showPermissionHelp(_ sender: NSButton) {
+        showHelp(permissionExplanation,from:sender)
+    }
+
+    func showPermissionNeeded() {
+        showGeneral()
+        permissionButton.scrollToVisible(permissionButton.bounds)
+    }
     private func openAccessibility() {
         if !AXIsProcessTrusted() { _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String:true] as CFDictionary) }
         if let url = URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") { NSWorkspace.shared.open(url) }

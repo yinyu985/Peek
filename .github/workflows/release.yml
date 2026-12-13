@@ -52,10 +52,68 @@ jobs:
           xcrun notarytool store-credentials PeekRelease --apple-id "$APPLE_ID" --team-id "$TEAM" --password "$APP_PASSWORD"
           printf 'DEVELOPER_ID_APPLICATION=%s\nNOTARY_PROFILE=PeekRelease\n' "$IDENTITY" >> "$GITHUB_ENV"
 
-      - name: Build ARM64 and Intel DMGs
+      - name: Build self-signed arm64 DMG
+        id: signing
+        if: vars.PEEK_NOTARIZE != 'true'
+        env:
+          PEEK_SIGN_PEM_BASE64: ${{ secrets.PEEK_SIGN_PEM_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$PEEK_SIGN_PEM_BASE64" ]]; then
+            echo 'local_draft=true' >> "$GITHUB_OUTPUT"
+            echo 'No signing identity in CI. Require a locally signed release draft.'
+            exit 0
+          fi
+          umask 077
+          tool_dir=$(mktemp -d "$RUNNER_TEMP/peek-sign.XXXXXXXX")
+          trap 'rm -rf "$tool_dir"' EXIT
+          printf '%s' "$PEEK_SIGN_PEM_BASE64" | base64 -D > "$tool_dir/identity.pem"
+          unset PEEK_SIGN_PEM_BASE64
+          archive=apple-codesign-0.29.0-aarch64-apple-darwin.tar.gz
+          curl -fsSL --retry 3 "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign/0.29.0/$archive" -o "$tool_dir/tool.tar.gz"
+          echo "d1a532150adaf90048260d76359261aa716abafc45c53c5dc18845029184334a  $tool_dir/tool.tar.gz" | shasum -a 256 -c -
+          tar -xzf "$tool_dir/tool.tar.gz" -C "$tool_dir" --strip-components 1 "${archive%.tar.gz}/rcodesign"
+          PEEK_RCODESIGN="$tool_dir/rcodesign" PEEK_SIGN_PEM="$tool_dir/identity.pem" ./app/build.sh
+
+      - name: Build notarized arm64 DMG
+        if: vars.PEEK_NOTARIZE == 'true'
         run: ./app/build.sh
 
+      - name: Verify locally signed draft before manual publication
+        if: steps.signing.outputs.local_draft == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version=//p' app/build.sh)
+          build=$(sed -n 's/^build_number=//p' app/build.sh)
+          [[ "$RELEASE_TAG" == "v$version" ]]
+          archive="Peek-$version-arm64-self-signed.dmg"
+          gh release view "$RELEASE_TAG" --json isDraft,targetCommitish,assets |
+            jq -e --arg name "$archive" --arg sha "$(git rev-parse HEAD)" '
+              .isDraft and .targetCommitish == $sha and
+              ([.assets[].name] | sort) == [$name, ($name + ".sha256")]'
+          mkdir -p app/.build/draft
+          cd app/.build/draft
+          gh release download "$RELEASE_TAG" --pattern "$archive" --pattern "$archive.sha256"
+          shasum -a 256 "$archive" | cmp - "$archive.sha256"
+          mkdir volume
+          hdiutil attach "$archive" -readonly -verify -nobrowse -noautoopen -mountpoint "$PWD/volume" -quiet
+          trap 'hdiutil detach "$PWD/volume" -quiet' EXIT
+          app=volume/Peek.app
+          [[ -d "$app" && ! -L "$app" && "$(readlink volume/Applications)" == /Applications ]]
+          codesign --verify --strict --deep -R '=identifier "dev.local.Peek" and certificate root = H"9a6340888a0c4a4a555edb732a0109db60eed1ab"' "$app"
+          [[ "$(lipo -archs "$app/Contents/MacOS/Peek")" == arm64 ]]
+          plist="$app/Contents/Info.plist"
+          [[ "$(plutil -extract CFBundleShortVersionString raw "$plist")" == "$version" ]]
+          [[ "$(plutil -extract CFBundleVersion raw "$plist")" == "$build" ]]
+          [[ "$(plutil -extract PeekUpdateChannel raw "$plist")" == self-signed ]]
+          cmp "$app/Contents/Resources/InstallUpdate.sh" ../../InstallUpdate.sh
+          shasum -a 256 "$archive" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Publish GitHub Release
+        if: steps.signing.outputs.local_draft != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -63,37 +121,21 @@ jobs:
         run: |
           set -euo pipefail
           version="${RELEASE_TAG#v}"
-          arm_image="app/.build/Peek-$version-arm64.dmg"
-          intel_image="app/.build/Peek-$version-x86_64.dmg"
+          suffix=-self-signed
+          if [[ -n ${NOTARY_PROFILE:-} ]]; then suffix=; fi
+          archive="app/.build/Peek-$version-arm64$suffix.dmg"
+          (cd app/.build && shasum -a 256 -c "${archive##*/}.sha256")
           notes="$RUNNER_TEMP/release-notes.md"
           cat > "$notes" <<'NOTES'
-          ## 安装
-          按 Mac 芯片选择安装包，要求 macOS 13 或更新版本：
-          - Apple Silicon（M 系列）：`Peek-*-arm64.dmg`
-          - Intel：`Peek-*-x86_64.dmg`
+          ## 下载与安装
 
-          不确定芯片类型时，查看苹果菜单 → 关于本机。
-          双击打开 DMG，将 Peek 拖入 Applications；更新前先退出旧版本。
-          不需要下载 GitHub 自动生成的 Source code 文件。
+          适用于 Apple 芯片 Mac，需 macOS 13 或更新版本。下载下方以 `Peek-` 开头的 DMG，双击打开后将 `Peek.app` 拖入「应用程序」。更新前请先退出旧版。
 
-          ## 首次打开
-          Peek 尚未经过 Apple 公证。确认来源可信后，在“系统设置 → 隐私与安全性”中选择“仍要打开”。
-          如果仍因下载隔离标记而无法打开，执行：
-          ```sh
-          xattr -dr com.apple.quarantine "/Applications/Peek.app"
-          open "/Applications/Peek.app"
-          ```
-          首次使用还需在“辅助功能”中启用 Peek。
-
-          `.sha256` 文件用于校验下载完整性，普通用户无需下载。
+          Peek 尚未经过 Apple 公证。确认下载来源可信后，如遇系统拦截，可在「系统设置 → 隐私与安全性」选择「仍要打开」。
+          首次使用请在 Peek「通用」中为「辅助功能」点「授权」。[安装说明](https://github.com/yinyu985/Peek/blob/main/README.md#安装)
           NOTES
           if [[ -n ${NOTARY_PROFILE:-} ]]; then
-            python3 - "$notes" <<'PY'
-          import pathlib, sys
-          path = pathlib.Path(sys.argv[1]); text = path.read_text()
-          start, end = text.index('Peek 尚未经过'), text.index('首次使用还需')
-          path.write_text(text[:start] + '本版本已使用 Developer ID 签名并经过 Apple 公证。\n' + text[end:])
-          PY
+            sed -i '' 's/^Peek 尚未经过.*/本版本已使用 Developer ID 签名并经过 Apple 公证。/' "$notes"
           fi
           # A failed upload stays a draft; reruns can finish that draft.
           draft=$(gh release view "$RELEASE_TAG" --json isDraft --jq '.isDraft' 2>/dev/null || true)
@@ -104,5 +146,5 @@ jobs:
             *) echo "Unexpected release state: $draft" >&2; exit 1 ;;
           esac
           gh release edit "$RELEASE_TAG" --notes-file "$notes"
-          gh release upload "$RELEASE_TAG" "$arm_image" "$arm_image.sha256" "$intel_image" "$intel_image.sha256" --clobber
+          gh release upload "$RELEASE_TAG" "$archive" "$archive.sha256" --clobber
           gh release edit "$RELEASE_TAG" --draft=false --latest

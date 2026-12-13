@@ -13,6 +13,7 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
     let dockPresence = DockPresenceController()
     var hoverWindows: [UUID:HoverWindow] = [:]
     var hoverDiscoveryTimer: Timer?
+    private var startupRecoveryPending = true
     private var statusClickMonitor: Any?
     private var statusClick: (id: UUID,window: WindowIdentity,frame: CGRect)?
     private var pendingStatusClick: DispatchWorkItem?
@@ -50,18 +51,20 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
         }
         toggler.onBindingStatus = { [weak self] id,message,kind in self?.mainWindow.setBindingStatus(id,message,kind) }
         toggler.onPermissionNeeded = { [weak self] in self?.openWindow(); self?.mainWindow.showPermissionNeeded() }
-        // Recovery is automatic, not a permanent control on the preferences page.
-        if AXIsProcessTrusted() {
-            toggler.restoreAll { success in
-                if !success { output("recovery_deferred",["records_preserved":true]) }
-            }
-        }
         let discovery = Timer(timeInterval:0.75,repeats:true) { [weak self] _ in self?.refreshHoverTargets() }
         RunLoop.main.add(discovery,forMode:.common); hoverDiscoveryTimer = discovery
         refreshHoverTargets()
         statusClickMonitor = NSEvent.addGlobalMonitorForEvents(matching:[.leftMouseDown,.leftMouseUp,.rightMouseDown]) { [weak self] in self?.handleStatusClick($0) }
         hotkeys.reload(store.bindings); mainWindow.reload()
+        let needsPermission = !AXIsProcessTrusted()
+        if needsPermission { mainWindow.showPermissionNeeded() }
         rebuildMenus(); openWindow()
+        // Ask once on first launch. Subsequent requests are initiated by the user.
+        let promptKey = "AccessibilityPromptShown.v1"
+        if needsPermission && !UserDefaults.standard.bool(forKey:promptKey) {
+            UserDefaults.standard.set(true,forKey:promptKey)
+            _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String:true] as CFDictionary)
+        }
         updates.start()
         if toggler.recoveryReadFailed { mainWindow.showRecoveryAlert(toggler.recoveryWarning) }
         output("ready",["version":Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") ?? "unknown","build":Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") ?? "unknown","os":ProcessInfo.processInfo.operatingSystemVersionString,"pid":ProcessInfo.processInfo.processIdentifier,"bindings":store.bindings.count,"hotkey_errors":hotkeys.errors.count,"mode":"window edge","trusted":AXIsProcessTrusted(),"menu_bar_icon":store.menuBarIconVisible])
@@ -148,6 +151,16 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
     }
     func refreshHoverTargets() {
         guard !terminationPending else { return }
+        let granted = AXIsProcessTrusted()
+        mainWindow.refreshPermission(granted)
+        guard granted else { return }
+        // The first grant can arrive after startup, even while settings are closed.
+        if startupRecoveryPending {
+            startupRecoveryPending = false
+            toggler.restoreAll { success in
+                if !success { output("recovery_deferred",["records_preserved":true]) }
+            }
+        }
         toggler.refreshHover(store.bindings)
     }
     private func handleStatusClick(_ event: NSEvent) {

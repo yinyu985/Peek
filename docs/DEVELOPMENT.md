@@ -4,24 +4,20 @@
 
 ## 构建
 
-在项目根目录运行：
+在项目根目录运行以下命令。
 
 ```sh
-./app/build.sh                  # 分别生成 ARM64、Intel 应用和 DMG
+./app/build.sh                  # 构建 Apple 芯片版应用、DMG 和校验文件
 ./app/Resources/build-icons.sh  # 从原始 PNG 生成 AppIcon.icns
 ```
 
-产物位于 `app/.build/`：
+产物位于 `app/.build/`。应用为 `arm64/Peek.app`，最低 macOS 13。自签名分发文件为 `Peek-版本号-arm64-self-signed.dmg`，Developer ID 版为 `Peek-版本号-arm64.dmg`，各附同名 SHA-256 校验文件。应用签名和 DMG 完整性检查通过后才替换构建产物。手动更新时先退出旧版，等窗口恢复后再从 DMG 拖入替换。
 
-- `arm64/Peek.app`、`x86_64/Peek.app`：两个单架构应用，最低 macOS 13。
-- `Peek-版本号-arm64.dmg`、`Peek-版本号-x86_64.dmg`：各自包含 Peek 和指向 `/Applications` 的拖拽安装入口。
-- 每个 DMG 对应一个 `.dmg.sha256` 下载校验文件。
+自签名发行使用 `~/.config/Peek-signing/identity.pem`，可用 `PEEK_SIGN_PEM` 指定相同的证书与私钥。文件应限自己读取，离线备份，不提交到仓库。通过 `PEEK_RCODESIGN`、`app/.build/signing-tools/rcodesign` 或 PATH 提供 rcodesign。构建前检查有效期和已固定的证书指纹，签名后验证指定要求。未配置证书且没有发布标签时仅生成 `app/.build/local/Peek.app` 供开发使用，不分发，不覆盖已授权的安装。
 
-编译、双架构签名检查和 DMG 完整性检查成功后才替换产物。更新前先退出旧版本，让受管理的窗口完成恢复，再通过 Finder 拖入并替换。没有安装或启动脚本。
+图标生成器自动清理中间文件。自签名没有 Apple 公证。需要公证时，在本机钥匙串配置 Developer ID Application 证书和 `notarytool store-credentials` profile，指定 `DEVELOPER_ID_APPLICATION='Developer ID Application: …' NOTARY_PROFILE='…' ./app/build.sh`。先公证并装订应用，再对 DMG 签名、公证和装订，最后生成校验文件。
 
-图标生成器自动清理中间文件。默认构建使用 ad-hoc 签名，没有 Apple 公证。需要公证时，在本机钥匙串配置 Developer ID Application 证书和 `notarytool store-credentials` profile，指定 `DEVELOPER_ID_APPLICATION='Developer ID Application: …' NOTARY_PROFILE='…' ./app/build.sh`。两个架构均先公证并装订 app，再签名、公证并装订 DMG，最后生成校验文件。
-
-GitHub Actions 默认沿用 ad-hoc。启用公证需设置仓库变量 `PEEK_NOTARIZE=true`、`PEEK_SIGN_IDENTITY`、`PEEK_TEAM_ID`，以及 secrets `PEEK_CERTIFICATE_P12_BASE64`（含私钥）、`PEEK_CERTIFICATE_PASSWORD`、`PEEK_APPLE_ID`、`PEEK_APP_PASSWORD`（应用专用密码）。不要把证书或密码提交到仓库。首次公证发布前同步中英文 README 和官网的安装说明。
+在 GitHub Actions 内签名需要仓库 secret `PEEK_SIGN_PEM_BASE64`（上述同一 PEM 的 Base64）。未配置云端签名时，必须提供已在本机签名的草稿，否则停止发布。启用公证需设置仓库变量 `PEEK_NOTARIZE=true`、`PEEK_SIGN_IDENTITY`、`PEEK_TEAM_ID`，以及 secrets `PEEK_CERTIFICATE_P12_BASE64`（含私钥）、`PEEK_CERTIFICATE_PASSWORD`、`PEEK_APPLE_ID`、`PEEK_APP_PASSWORD`（应用专用密码）。不要把证书或密码提交到仓库。首次公证发布前同步中英文 README 和官网的安装说明。
 
 修改 `build.sh` 顶部的 `version` 和 `build_number`，分别写入 `CFBundleShortVersionString`（用户可见版本）和 `CFBundleVersion`（内部构建编号）。`AppIcon.icns` 是随源码保留的运行资源，不是待删除缓存。
 
@@ -35,25 +31,33 @@ git commit -m "Prepare release"
 git push -u origin main
 ```
 
-检查本地 DMG 后，推送与 `version` 一致的标签：
+本机签名时，保持私钥在本机。推送 main 后、推送标签前，先为该提交创建草稿，上传已验证的两个文件，并填写本版发布说明。
 
 ```sh
-git tag -a v1.4.14 -m "Peek 1.4.14"
-git push origin v1.4.14
+archive=app/.build/Peek-1.5.6-arm64-self-signed.dmg
+gh release create v1.5.6 --target "$(git rev-parse HEAD)" --draft --title "Peek 1.5.6" --notes-file app/.build/release-notes.md "$archive" "$archive.sha256"
 ```
 
-`.github/workflows/release.yml` 随标签推送触发，在 macOS runner 上分别构建 ARM64 和 Intel DMG。版本不匹配会终止构建。通过仓库自带的 `GITHUB_TOKEN` 发布，不需要个人 token 或 Apple 开发者证书；这不等于 Apple 签名认证或公证。
+检查本地 DMG 后，推送与 `version` 一致的标签。以 1.5.6 为例。
 
-在 Actions 中查看进度。两个 DMG 及各自的校验文件全部上传成功后，草稿 Release 自动公开。上传失败时保留草稿，修复后可以重跑；已公开的版本不会被覆盖，应修改版本号、递增构建编号，再提交并推送新标签。
+```sh
+git tag -a v1.5.6 -m "Peek 1.5.6"
+git push origin v1.5.6
+```
 
-用户只需按芯片选择 Releases 中的一个 DMG；GitHub 自动提供的 Source code 是源码，不是安装包。README 的“下载最新版”指向 `/releases/latest`。
+`.github/workflows/release.yml` 在收到标签后运行。使用本机签名时，工作流从草稿下载并验证目标提交、镜像、SHA-256、应用签名、架构、版本及安装助手。通过后核对摘要，再运行 `gh release edit v1.5.6 --draft=false --latest`。配置云端签名时，工作流自动构建、签名、校验并发布，无需预先创建草稿。版本不匹配时停止构建。上传失败会保留草稿，可重跑。已公开的版本不能覆盖，需更新版本号和构建号并创建新标签。
+
+升级前后运行 `codesign -d -r- 应用路径` 核对指定要求。首次从临时签名改用自签名时，核验旧版应用标识、新版证书指纹和原安装路径，再从新进程的 ready 日志确认 trusted 状态。授权由系统管理，不重置用户权限。此后保留证书、应用标识和安装位置。
+
+无法确认对应安装包时显示「查看发布页」。在独立安装目录验证正常 API 返回、限流重定向、安装包缺失、旧缓存、损坏下载、版本或签名不符、只读目录、正常退出、替换和重启。API 缺少摘要时须从同一版本的官方发布地址读取对应的 .dmg.sha256，无法校验时停止安装。
 
 ## 源码职责
 
 | 文件 | 职责 |
 | --- | --- |
+| `InstallUpdate.sh` | 内置更新助手，从已打开的文件描述符接收 DMG，校验摘要、版本和签名，等待 Peek 按正常退出流程恢复窗口，再替换并重启 |
 | `main.swift` | 生命周期、组件连接、菜单栏、日志 |
-| `UpdateChecker.swift` | 检查 GitHub 最新正式版、比较版本号、匹配当前架构的 DMG。API 返回 403 或 429 时，通过正式发布页重定向确认版本并按需检查下载链接 |
+| `UpdateChecker.swift` | 检查 GitHub 最新正式版、比较版本号、匹配同签名渠道的 arm64 DMG。API 返回 403 或 429 时，通过正式发布页重定向确认版本并按需检查下载链接 |
 | `DockPresenceController.swift` | 设置窗口显示时加入 Dock，关闭／隐藏后切换后台；处理快速重开和窗口替换 |
 | `MainWindow.swift` | 设置界面、绑定管理、快捷键录制 |
 | `Localization.swift` | 界面语言持久化、资源读取与已显示消息的语言刷新 |
@@ -68,7 +72,7 @@ git push origin v1.4.14
 ## 本地数据
 
 - 设置：`~/Library/Preferences/dev.local.Peek.plist`
-- 更新检查使用 `AutomaticallyCheckForUpdates.v1`、`LastUpdateCheck.v1` 和 `LatestRelease.v1` 保存开关、上次成功时间和正式版信息。开启时在启动或启用时检查是否已满 24 小时，之后每小时判断一次。手动检查不受时间限制。
+- 更新检查使用 `AutomaticallyCheckForUpdates.v1`、`LastUpdateCheck.v1` 和 `LatestRelease.v4.<渠道>` 保存开关、上次成功时间和正式版信息。开启时在启动或启用时检查是否已满 24 小时，之后每小时判断一次。手动检查不受时间限制。
 - 恢复记录：`~/Library/Application Support/Peek/window-recovery.json`。同目录 `.json.lock` 后缀的文件用于排他锁；进程退出时释放锁，锁文件留在原位。仅数据变化时写回，拒绝覆盖外部改写。
 - 应用状态：设置中的 `RecallAnchors.v1`，保存屏幕、展开布局和最近确认的 `hidden` 状态，不作为旧窗口恢复身份。字段 `lastHiddenSize` 在首次成功收起时建立，随后跟随同一窗口的展开尺寸。旧锚点仅在已确认隐藏时迁移宽高。用隔离应用验证松手时鼠标已在新边界外、放大和缩小、只改 1pt、Peek 重启后同一窗口已改大小，以及目标重启先发布固定大小的登录窗再发布主窗。分别覆盖宽高匹配和宽高均变化，验证移入再移出能实际收起。多个尺寸不匹配的候选窗口同时存在时，点击一个普通窗口，验证一次快捷键即可收起，再按一次恢复相同窗口。确认登录窗的布局和保存的尺寸均保持原样。目标应用退出后仍可从此入口发起启动请求；新窗口发现期间不得用临时可见状态或离线入口覆盖保存的隐藏状态。
 - 日志：`~/Library/Logs/Peek/peek-YYYY-MM-DD.jsonl`（UTC）。写入新日期时清理，只保留今天及之前 6 天；旧 `app-launch.jsonl` 超过 7 天未更新后清理。单文件达到约 4 MiB 后续写 `peek-YYYY-MM-DD.1.jsonl` 等分卷。默认记录已注册快捷键的触发／松开、Hover 意图、绑定和设置变更、窗口选择／焦点／移动、恢复及失败，不需要启动参数。按 `session`、`request` 和 `seq` 串联 `window_request`、`window_queue_delay`、`request_stage`、`window_toggle`、`request_finished`；`request_skipped` 与 `request_cancelled` 区分未开始和已失效的意图。`stage`、`reason`、`message`、`ax_code` 等字段解释失败；AX 读失败按属性和返回码在每次执行中去重。不记录输入内容和窗口标题；日志含应用标识、窗口位置和操作时间，分享前检查。`recovery_reattached` 表示后台重新接管整应用隐藏记录，不代表窗口已经恢复可见。
@@ -81,7 +85,7 @@ git push origin v1.4.14
 - 侧栏标志使用 `AppIcon-1024.png`。在独立窗口按 1× 和 2× 渲染 74×60pt 标志，检查绿色弧线与两道短线、眼睛细节、透明背景和半透明边缘。用独立配置验证“通用 → 外观”默认跟随系统。切换浅色、深色和跟随系统，检查四页与面板即时更新，语言切换和重启后保留外观。固定模式应独立于系统外观。浅色用白底深色字母，深色用黑底浅色字母。侧栏不套用单色模板或整图着色。菜单栏仍使用 `MenuBarIcon-64.png` 的 22×22pt 模板。
 - 用独立配置验证首次启动时绑定为空，自动收放开启，露出宽度为 10pt，四项时间均为 0 秒，顶部收放关闭。检查分页和滚动。旧配置缺项时使用新默认值，已保存的 8pt、0.22 秒等数值和顶部开关应保留。旧版中速动画仍转换为 0.22 秒。
 - 用独立 AppKit 窗口验证 Dock 生命周期：显示为 regular，关闭／隐藏后为 accessory 且进程继续运行，重开恢复可见和 regular；快速关闭重开、无关窗口关闭、语言切换替换窗口不得误移除 Dock 入口。实际 Peek 安装后确认 ⌘W 和关闭按钮、菜单栏／Finder 重开、关闭菜单栏图标后的 Finder 入口，以及后台快捷键／Hover 不受影响。不要修改用户 Dock 固定项或登录项。
-- `README.md` 与 `README.en.md` 的语言切换链接、相对图片路径可用；中英文功能、默认值和安装说明保持一致，规格区分当前行为与旧记录兼容。
+- `README.md` 与 `README.en.md` 的语言切换链接、相对图片路径可用；中英文项目介绍及文末安装说明保持一致，规格区分当前行为与旧记录兼容。
 - 同侧上下分区和重叠窗口每次停留只展开一个；焦点切换和周期刷新不重复触发。左、右、底部露出宽度保持正确，改变设置不立即移动隐藏窗口。
 - 在独立窗口中检查快捷键、Hover、调整尺寸后的收放、拖拽让出控制和退出恢复。删除绑定不受恢复失败阻塞；退出允许保存未完成记录，启动仍能恢复同一窗口。验证 AX 不可读但 WindowServer 原始 frame 已恢复时的只读完成，以及错误窗口 ID 不清记录。
 - 顶部停用后，旧顶部区段不能启动已退出的应用或重开最后一个窗口。检查停用前已排队的请求、仅剩历史区段、手动最小化和 Peek 自己收起的原窗口，只有最后一种可从顶部召回。
@@ -99,7 +103,7 @@ git push origin v1.4.14
 
 - 使用独立双窗口应用验证直接 hide／unhide：所有窗口一起隐藏且不最小化，位置尺寸不变；顶部边缘 Hover 恢复绑定窗口，离开后收起。覆盖模式切换、重复隐藏、关闭顶部开关后恢复、用户自行隐藏／唤回、删除绑定和重启恢复。无标题条面板、停放或压缩请求。顶部过渡不使用移动动画时长。
 - 关闭顶部后方向选项仅底、左、右；旧顶部绑定显示停用，新绑定默认右侧。检查开关说明、可点击操作状态、固定 44pt 行高和等宽下拉面板。底部验证 0、8、40、100pt 设置及系统夹紧后的实际露出高度和 Hover 区域。确认底部夹紧按成功处理，只有灰色文字提示，无红框、感叹号和像素读数。真正的错误优先显示，清除后显示仍有效的提示。
-- 中英文资源位于 `app/Resources/{zh-Hans,en}.lproj/`。使用独立配置分别用中文、英文和其他系统首选语言启动，检查未手动选择时按中文或英文显示，手动选择优先于系统。验证通用八行完整显示、文本键与占位符一致、两种语言下的四个页面与错误说明、语言菜单等宽、即时切换和重启后的语言持久化；测试使用独立 UserDefaults，不改变用户配置。
+- 中英文资源位于 `app/Resources/{zh-Hans,en}.lproj/`。使用独立配置分别用中文、英文和其他系统首选语言启动，检查未手动选择时按中文或英文显示，手动选择优先于系统。验证通用九行完整显示、文本键与占位符一致、两种语言下的四个页面与错误说明、语言菜单等宽、即时切换和重启后的语言持久化；测试使用独立 UserDefaults，不改变用户配置。
 
 触发角与生命周期回归：四角 16×16pt 内不产生展开或收起；启动台、Mission Control 打开期间移动到各边缘不得操作窗口或抢走系统界面，关闭后旧计时不得立即触发。程序坞自身所在的窗口层即使回报整屏大小，也不应暂停 Hover。验证左侧自动隐藏的程序坞滑出前后均可触发同侧召回，一次停留只展开一次。其他层的大型 Dock 界面仍需避让，启动台和 Mission Control 必须在目标 macOS 上实机确认。独立应用退出、重新启动、关闭最后窗口后检查快捷键和持久化边缘入口；后台刷新不能启动应用。AX 暂时不可读、整应用隐藏、其他 Space、用户最小化不得被当作窗口关闭。新窗口不得使用旧恢复记录。核对“应用未启动时”三项与快捷键、Hover 的六种组合；旧配置缺字段时应默认不触发。隐藏后退出目标应用，再由 Dock 或所选的 Peek 触发方式启动，均应保留新窗口的布局和展开状态。用独立应用先发布登录窗口再发布主窗口，验证旧隐藏状态不会重放到登录窗口，原窗口 ID 在 WindowServer 留存时旧边缘恢复记录独立保留，主窗口可正常收放。覆盖旧窗口仍可见、AX 读取未知、旧 Hover 收起已排队和记录写入失败。仅后台发现登录窗口时保持其原始布局和可见状态；旧进程或旧窗口的离开请求不能作用于替换窗口。验证仅悬停绑定首次召回后立即移出、直接进入前台窗口后移出，以及只按快捷键收放。验证边缘收起时同进程的其他窗口继续可见。Peek 退出时恢复真实窗口，重开后仅对确认身份一致的存活窗口恢复隐藏。覆盖隐藏状态的持久化、旧几何数据解码、启动中 AX 空列表、无普通窗口但有面板、顶部停用、系统界面和拖拽延后、其他 Space 不抢焦点，以及切换隐藏方向不被当作应用重启。
 

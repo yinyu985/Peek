@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Peek — 把窗口收进屏幕边缘</title>
-  <meta name="description" content="Peek 是 macOS 窗口收放工具。为每个应用选择屏幕边缘，用鼠标悬停或自定义快捷键收放窗口。支持 Apple Silicon 和 Intel Mac。">
+  <meta name="description" content="Peek 是 macOS 窗口收放工具。为每个应用选择屏幕边缘，用鼠标悬停或自定义快捷键收放窗口。适用于 Apple 芯片 Mac。">
   <meta name="theme-color" content="#f9fcfa">
   <link rel="icon" href="assets/icon.png">
   <link rel="stylesheet" href="style.css">
@@ -35,7 +35,7 @@
         <h1 id="title">把窗口收进<br><em>屏幕边缘<svg viewBox="0 0 43 41" aria-hidden="true"><path d="M6 19 12 4M20 30l17-7"/></svg></em></h1>
         <p>移开鼠标自动收起，悬停在边缘展开。<br>也可以给每个应用设置收放快捷键。</p>
         <a class="download" href="https://github.com/yinyu985/Peek/releases/latest"><svg><use href="#apple"/></svg>下载 macOS 版</a>
-        <p class="system">macOS 13+ <span>·</span> Apple Silicon / Intel</p>
+        <p class="system">Apple Silicon <span>·</span> macOS 13 或更高版本</p>
       </div>
 
       <figure class="demo" data-edge="left" aria-label="备忘录收放演示。左侧示例用 Control、Option 和 N 组合键收起和展开，其余三段演示鼠标移出收起、边缘悬停展开。">
@@ -149,19 +149,19 @@
       <section id="install">
         <h2>安装指南</h2>
         <ol>
-          <li><h3>按芯片选择 DMG</h3><p>在<a href="https://github.com/yinyu985/Peek/releases/latest">最新版下载页</a>，Apple 芯片选 <code>arm64</code>，Intel 芯片选 <code>x86_64</code>。不确定时，打开苹果菜单里的「关于本机」。</p></li>
-          <li><h3>拖入「应用程序」</h3><p>打开 DMG，把 Peek 拖到旁边的「应用程序」文件夹，再从那里打开 Peek。</p></li>
-          <li><h3>允许窗口控制</h3><p>点击「开启窗口控制」，在「系统设置 → 隐私与安全性 → 辅助功能」中允许 Peek。回到「应用」页，点「新增应用」试试。</p></li>
+          <li><h3>打开安装包</h3><p>在<a href="https://github.com/yinyu985/Peek/releases/latest">最新版下载页</a>下载以 <code>Peek-</code> 开头的 DMG，双击打开。</p></li>
+          <li><h3>拖入「应用程序」</h3><p>把 Peek.app 拖入「应用程序」文件夹，再从那里打开。升级前先退出旧版。</p></li>
+          <li><h3>允许窗口控制</h3><p>按首次启动提示，在「系统设置 → 隐私与安全性 → 辅助功能」中启用 Peek。也可以在 Peek「通用」页点击「授权」或「查看」。</p></li>
         </ol>
-        <a class="guide" href="https://github.com/yinyu985/Peek#安装">查看完整安装说明<svg><use href="#external"/></svg></a>
+        <a class="guide" href="https://github.com/yinyu985/Peek/blob/main/README.md#安装">查看完整安装说明<svg><use href="#external"/></svg></a>
       </section>
       <section id="faq">
         <h2>常见问题</h2>
-        <details><summary>macOS 阻止打开怎么办？</summary><p>Peek 尚未经过 Apple 公证。先确认安装包来自本项目的 GitHub Releases。确认信任后，在「系统设置 → 隐私与安全性」找到 Peek，点击「仍要打开」。</p></details>
+        <details><summary>macOS 阻止打开怎么办？</summary><p>Peek 的自签名版本尚未经过 Apple 公证。先确认安装包来自本项目的 GitHub Releases。确认信任后，在「系统设置 → 隐私与安全性」找到 Peek，点击「仍要打开」。</p></details>
         <details><summary>不用快捷键也能收放吗？</summary><p>可以。开启「自动收放」，把应用设为「仅悬停」。鼠标先移入窗口，再移出就会收起。移回窗口所在的边缘区段即可展开。</p></details>
         <details><summary>同一侧能放多个窗口吗？</summary><p>可以把不同应用放在同一侧。Peek 按窗口所在的区段响应，每次悬停只展开一个窗口。每个应用只能绑定一个窗口。</p></details>
         <details><summary>关掉设置窗口后，Peek 还在运行吗？</summary><p>还在。快捷键和悬停照常工作。需要调整设置时，从菜单栏选择「打开 Peek」，或在 Finder 中再次打开 Peek。</p></details>
-        <details><summary>如何更新 Peek？</summary><p>在「关于」里检查更新，或从<a href="https://github.com/yinyu985/Peek/releases/latest">发布页</a>下载新版。先退出旧版，让窗口恢复，再把新版拖入「应用程序」并选择替换。</p></details>
+        <details><summary>如何更新 Peek？</summary><p>从 1.5.6 起，在「关于」里下载更新，完成后点「安装并重启」。旧版可从<a href="https://github.com/yinyu985/Peek/releases/latest">发布页</a>下载 DMG。先退出旧版，等窗口恢复后，再把新版拖到原安装位置并选择替换。</p></details>
       </section>
     </div>
   </main>
