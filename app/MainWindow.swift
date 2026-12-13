@@ -82,6 +82,7 @@ private enum Layout {
     static let settingsControlHeight: CGFloat = 24
     static let bindingControlHeight: CGFloat = 26
     static let rowHeight: CGFloat = 30
+    static let generalRowHeight: CGFloat = 26
     static let rowSpacing: CGFloat = 2
     static let cardInset: CGFloat = 8
     static let pageInset: CGFloat = 12
@@ -870,7 +871,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         caption.translatesAutoresizingMaskIntoConstraints = false; toggle.translatesAutoresizingMaskIntoConstraints = false
         row.addSubview(caption); row.addSubview(toggle); stack.addArrangedSubview(row)
         NSLayoutConstraint.activate([
-            row.widthAnchor.constraint(equalTo:stack.widthAnchor),row.heightAnchor.constraint(equalToConstant:Layout.rowHeight),
+            row.widthAnchor.constraint(equalTo:stack.widthAnchor),row.heightAnchor.constraint(equalToConstant:stack === generalRows ? Layout.generalRowHeight:Layout.rowHeight),
             caption.leadingAnchor.constraint(equalTo:row.leadingAnchor),caption.centerYAnchor.constraint(equalTo:row.centerYAnchor),
             caption.trailingAnchor.constraint(lessThanOrEqualTo:toggle.leadingAnchor,constant:-12),
             toggle.trailingAnchor.constraint(equalTo:row.trailingAnchor,constant:stack === generalRows ? -24:0),toggle.centerYAnchor.constraint(equalTo:row.centerYAnchor)
@@ -977,7 +978,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         row.edgeInsets = NSEdgeInsets(top:0,left:0,bottom:0,right:24)
         generalRows.addArrangedSubview(row)
         NSLayoutConstraint.activate([
-            row.widthAnchor.constraint(equalTo:generalRows.widthAnchor),row.heightAnchor.constraint(equalToConstant:Layout.rowHeight),
+            row.widthAnchor.constraint(equalTo:generalRows.widthAnchor),row.heightAnchor.constraint(equalToConstant:Layout.generalRowHeight),
             button.widthAnchor.constraint(equalToConstant:width),button.heightAnchor.constraint(equalToConstant:Layout.settingsControlHeight)
         ])
         return row
@@ -996,6 +997,20 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             }
         }
         addGeneralPickerRow(L("语言"),button:language,width:104)
+        let appearance = DropdownButton(store.appearance.title,action:{})
+        appearance.isChip = true; appearance.setAccessibilityLabel(L("外观"))
+        appearance.actionBlock = { [weak self,weak appearance] in
+            guard let self,let appearance else { return }
+            let options = AppAppearance.allCases
+            self.showPicker(options.map(\.title),selected:options.firstIndex(of:self.store.appearance) ?? 0,from:appearance,label:L("外观")) { [weak self,weak appearance] index in
+                guard let self else { return }
+                let choice = options[index]
+                self.store.appearance = choice
+                appearance?.title = choice.title
+                choice.apply()
+            }
+        }
+        addGeneralPickerRow(L("外观"),button:appearance,width:104)
         let state = SMAppService.mainApp.status
         addSwitchRow(L("开机自启"),isOn:state == .enabled || state == .requiresApproval,action:#selector(loginChanged(_:)),to:generalRows)
         addSwitchRow(L("在菜单栏显示图标"),isOn:store.menuBarIconVisible,action:#selector(menuBarIconChanged(_:)),to:generalRows)

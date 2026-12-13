@@ -23,6 +23,7 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
     var terminationApproved = false
     var terminateSignal: DispatchSourceSignal?
     func applicationDidFinishLaunching(_ notification: Notification) {
+        store.appearance.apply()
         signal(SIGTERM,SIG_IGN)
         terminateSignal = DispatchSource.makeSignalSource(signal:SIGTERM,queue:.main)
         terminateSignal?.setEventHandler { NSApp.terminate(nil) }; terminateSignal?.resume()

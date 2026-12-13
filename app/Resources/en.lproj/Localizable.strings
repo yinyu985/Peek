@@ -105,6 +105,10 @@
 "0–{0} 秒；步进 {1} 秒" = "0–{0} seconds; step: {1} seconds";
 "仅控制左、右、底部的移动动画；顶部最小化和隐藏应用的过渡由 macOS 控制。" = "Controls movement at the left, right, and bottom edges only. macOS controls top-edge minimization and application hiding transitions.";
 "语言" = "Language";
+"外观" = "Appearance";
+"跟随系统" = "System";
+"浅色" = "Light";
+"深色" = "Dark";
 "开机自启" = "Launch at login";
 "在菜单栏显示图标" = "Show menu bar icon";
 "顶部收放（实验）" = "Top edge (experimental)";

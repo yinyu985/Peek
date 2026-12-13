@@ -143,20 +143,24 @@ enum AppLaunchTrigger: String, Codable, CaseIterable {
 }
 
 struct HoverSettings: Codable, Equatable {
+    private static let defaultDuration = 0.0
+    private static let defaultRevealWidth = 10.0
+
     var appLaunchTrigger: AppLaunchTrigger = .disabled
     var enabled = true
     var showDelay = 0.0
     var hideDelay = 0.0
-    var showDuration = 0.22
-    var hideDuration = 0.22
-    var revealWidth = 8.0
+    var showDuration: Double
+    var hideDuration: Double
+    var revealWidth: Double
     var topEnabled = false
     var topHideMode: TopHideMode = .minimize
     var allowSpaceSwitch = true
-    static func boundedRevealWidth(_ value: Double) -> Double { value.isFinite ? max(0,min(100,value.rounded())):8 }
-    static func boundedDuration(_ value: Double) -> Double { value.isFinite ? max(0,min(1,value)):0.22 }
+    static func boundedRevealWidth(_ value: Double) -> Double { value.isFinite ? max(0,min(100,value.rounded())):defaultRevealWidth }
+    static func boundedDuration(_ value: Double) -> Double { value.isFinite ? max(0,min(1,value)):defaultDuration }
     init(enabled: Bool = true, showDelay: Double = 0, hideDelay: Double = 0,
-         showDuration: Double = 0.22, hideDuration: Double = 0.22, revealWidth: Double = 8, topEnabled: Bool = false, topHideMode: TopHideMode = .minimize, allowSpaceSwitch: Bool = true) {
+         showDuration: Double = defaultDuration, hideDuration: Double = defaultDuration, revealWidth: Double = defaultRevealWidth,
+         topEnabled: Bool = false, topHideMode: TopHideMode = .minimize, allowSpaceSwitch: Bool = true) {
         self.enabled = enabled; self.showDelay = showDelay; self.hideDelay = hideDelay
         self.showDuration = Self.boundedDuration(showDuration); self.hideDuration = Self.boundedDuration(hideDuration)
         self.revealWidth = Self.boundedRevealWidth(revealWidth)
@@ -171,11 +175,11 @@ struct HoverSettings: Codable, Equatable {
         hideDelay = max(0,min(10,try values.decodeIfPresent(Double.self,forKey:.hideDelay) ?? 0))
         func duration(_ key: CodingKeys,_ legacy: CodingKeys) throws -> Double {
             if let value = try values.decodeIfPresent(Double.self,forKey:key) { return Self.boundedDuration(value) }
-            return try values.decodeIfPresent(LegacyAnimationSpeed.self,forKey:legacy)?.duration ?? 0.22
+            return try values.decodeIfPresent(LegacyAnimationSpeed.self,forKey:legacy)?.duration ?? Self.defaultDuration
         }
         showDuration = try duration(.showDuration,.showSpeed)
         hideDuration = try duration(.hideDuration,.hideSpeed)
-        revealWidth = Self.boundedRevealWidth(try values.decodeIfPresent(Double.self,forKey:.revealWidth) ?? 8)
+        revealWidth = Self.boundedRevealWidth(try values.decodeIfPresent(Double.self,forKey:.revealWidth) ?? Self.defaultRevealWidth)
         let legacyMinimize = try values.decodeIfPresent(Bool.self,forKey:.topMinimizeEnabled) ?? false
         topEnabled = try values.decodeIfPresent(Bool.self,forKey:.topEnabled)
             ?? values.decodeIfPresent(Bool.self,forKey:.topCompressionEnabled) ?? legacyMinimize
@@ -195,6 +199,24 @@ struct HoverSettings: Codable, Equatable {
         try values.encode(allowSpaceSwitch,forKey:.allowSpaceSwitch)
     }
 }
+enum AppAppearance: String, CaseIterable {
+    case system, light, dark
+
+    var title: String {
+        switch self {
+        case .system: return L("跟随系统")
+        case .light: return L("浅色")
+        case .dark: return L("深色")
+        }
+    }
+    @MainActor func apply() {
+        switch self {
+        case .system: NSApp.appearance = nil
+        case .light: NSApp.appearance = NSAppearance(named:.aqua)
+        case .dark: NSApp.appearance = NSAppearance(named:.darkAqua)
+        }
+    }
+}
 final class BindingStore {
     private let defaults: UserDefaults
     private let key = "ApplicationBindings.v1"
@@ -202,6 +224,11 @@ final class BindingStore {
     private(set) var hoverSettings = HoverSettings()
     private let hoverKey = "HoverSettings.v1"
     private let menuBarKey = "MenuBarIconVisible.v1"
+    private let appearanceKey = "InterfaceAppearance.v1"
+    var appearance: AppAppearance {
+        get { defaults.string(forKey:appearanceKey).flatMap(AppAppearance.init(rawValue:)) ?? .system }
+        set { defaults.set(newValue.rawValue,forKey:appearanceKey) }
+    }
     private(set) var menuBarIconVisible = true
     private var bindingError: String?
     private var hoverError: String?

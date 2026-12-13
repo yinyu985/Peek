@@ -12,7 +12,7 @@ Peek is a lightweight window utility for macOS. Choose a hide position for each 
 - **A shortcut for each app**: give each application its own shortcut and hide position.
 - **Two ways to trigger**: choose **Hover only**, **Keys only**, or **Both** for each app. Hover only needs no shortcut; switch the trigger in the app row.
 - **Auto show and hide**: hover over the window's segment of the screen edge to show it. Move away to hide it after the hide delay. Windows sharing an edge do not all appear at once.
-- **Keep a visible strip**: choose 0–100 logical pixels for the left, right, and bottom edges. The default is 8.
+- **Keep a visible strip**: choose 0–100 logical pixels for the left, right, and bottom edges. The default is 10.
 - **Keep window sizes**: Peek keeps the current window size. Dragging a window does not change its assigned edge.
 - **Set your own timing**: adjust delays and movement durations, or turn off automatic behavior and use shortcuts alone.
 - **Top edge (experimental)**: minimize one window or hide the entire application, then hover over its top edge segment to restore it.
@@ -28,11 +28,11 @@ Set automatic behavior, visible strip width, delays, and animation durations:
 
 <img src="docs/images/behavior.png" width="600" alt="Peek Behavior page: automatic behavior, visible strip, and timing settings">
 
-General contains language, launch at login, menu bar visibility, launch triggers for apps that aren’t running, top edge hiding, and desktop switching. New configurations have top edge hiding off and desktop switching on:
+In General, choose a language and appearance, set launch behavior and menu bar visibility, and manage top edge hiding and desktop switching. By default, top edge hiding is off and desktop switching is on.
 
-<img src="docs/images/general.png" width="600" alt="Peek General page: language, launch at login, menu bar icon, top edge hiding, and desktop switching">
+<img src="docs/images/general.png" width="600" alt="Peek General settings for language, appearance, launch at login, menu bar icon, top edge hiding, and desktop switching">
 
-*Peek follows the macOS light or dark appearance. These screenshots show the Chinese interface in light mode with example settings and top edge hiding enabled. Choose English in General → Language to use the English interface.*
+*These screenshots show the Chinese interface in light mode with example settings and top edge hiding enabled. Choose English in General → Language to use the English interface.*
 
 ## Installation
 
@@ -77,7 +77,7 @@ Follow Peek's prompt to **System Settings → Privacy & Security → Accessibili
 1. Open Apps and select Add app. To set up the initial edge trigger, the target application must be running with a standard window open.
 2. Choose a hide position. **Start with Left or Right**; the top edge is an optional experiment.
 3. Choose a trigger next to the direction. New apps use **Hover only** by default, with no shortcut. Hover over the matching edge to show the window and move away to hide it. **Keys only** and **Both** need a shortcut. Press it to show the window, then press it again while the window is in front to hide it. Switching back to **Hover only** clears the shortcut. Turning off **Auto show and hide** in Behavior pauses all hover triggers.
-4. In Behavior, adjust Visible strip and the four timing settings. The strip is measured in macOS logical pixels (pt) and applies on the next hide. Zero keeps a minimal 1pt edge to reduce the chance of macOS pulling the window back. Both trigger delays default to zero seconds.
+4. In Behavior, adjust Visible strip and the four timing settings. The strip is measured in macOS logical pixels (pt) and applies on the next hide. Zero keeps a minimal 1pt edge to reduce the chance of macOS pulling the window back. Both delays and both animation durations default to zero seconds. Increase the show and hide durations to animate the window.
 
 ### Top edge (experimental)
 
@@ -115,9 +115,11 @@ This is optional. **Allow desktop switching** in General controls how windows on
 
 Click the **exclamation mark** beside the switch for details. Switching depends on macOS window and Mission Control behavior. If the switch does not complete, Peek stops and explains the issue without changing system settings.
 
-### Language and general settings
+### Language, appearance, and general settings
 
-Choose **简体中文** or **English** in General → Language. Pages, menus, help, and error messages update immediately, without restarting. On first launch, Peek uses Simplified Chinese if your preferred system language is Chinese; otherwise it uses English. It then follows your saved choice.
+Choose **简体中文** or **English** in General → Language. Pages, menus, help, and error messages update immediately, without restarting. On first launch, Peek uses Simplified Chinese if your preferred system language is Chinese. Otherwise it uses English. Peek remembers any language you choose manually.
+
+General → Appearance defaults to **System**, which follows macOS. Choose **Light** or **Dark** to set a fixed appearance for Peek. Changes apply immediately and persist across restarts.
 
 New configurations have top edge hiding off and desktop switching on. Updates preserve your existing switch choices.
 
