@@ -138,16 +138,22 @@ struct HoverTracker {
     mutating func update(hidden: Bool) { edgeSince = nil; outsideSince = nil; entered = false; rearm = hidden; fired = false }
     mutating func sample(_ pointer: CGPoint,window: HoverWindow,now: TimeInterval,showDelay: Double,hideDelay: Double,background: Bool = false,allowReveal: Bool = true) -> Bool? {
         let atEdge = window.containsTrigger(pointer)
-        if window.requiresRecall || (background && !entered) {
-            if !atEdge { rearm = false; edgeSince = nil; fired = false; return nil }
+        if atEdge { outsideSince = nil } else { rearm = false; edgeSince = nil }
+        // A previous entry still owns leave tracking, but must not prevent a
+        // deliberate return to the edge after another app took focus.
+        if window.requiresRecall || (background && (!entered || atEdge)) {
+            if !atEdge { fired = false; return nil }
             guard allowReveal else { edgeSince = nil; return nil }
             guard !rearm,!fired else { return nil }
             if edgeSince == nil { edgeSince = now }
             if now-edgeSince! >= showDelay { fired = true; return true }
         } else {
-            if atEdge { outsideSince = nil; return nil }
-            if window.containsOpenArea(pointer) { entered = true; outsideSince = nil; fired = false }
-            else if entered && !fired {
+            // The top corridor and the 2pt tolerance keep an existing visit
+            // alive. Passing through either is not entry into the window.
+            if window.containsOpenArea(pointer) {
+                outsideSince = nil
+                if window.frame.contains(pointer) { entered = true; fired = false }
+            } else if !atEdge && entered && !fired {
                 if outsideSince == nil { outsideSince = now }
                 if now-outsideSince! >= hideDelay { fired = true; return false }
             }
@@ -167,7 +173,9 @@ final class HoverController {
     private var bindingOrder: [UUID] = []
     // One reveal per continuous visit. State/focus refreshes cannot release it.
     private var edgeOwner: UUID?
-    private var edgeConsumed = false
+    // Keep the original hit region even if discovery briefly loses the owner
+    // or the revealed window changes its position while the mouse is still.
+    private var consumedSegment: HoverWindow?
     private var settings = HoverSettings()
     private var windows: [UUID:HoverWindow] = [:]
     private var trackers: [UUID:HoverTracker] = [:]
@@ -187,14 +195,17 @@ final class HoverController {
         let items = items.filter(\.allowsHover)
         bindings = Dictionary(items.map{($0.id,$0)},uniquingKeysWith:{$1})
         bindingOrder = items.map(\.id)
-        windows = windows.filter { settings.enabled && bindings[$0.key] != nil && (settings.allowSpaceSwitch || $0.value.onCurrentSpace) }
+        windows = windows.filter { settings.enabled && bindings[$0.key]?.selectedEdge == $0.value.edge && (settings.allowSpaceSwitch || $0.value.onCurrentSpace) }
+        if let segment = consumedSegment,!settings.enabled || bindings[segment.id]?.selectedEdge != segment.edge {
+            consumedSegment = nil
+        }
         trackers = trackers.filter { windows[$0.key] != nil }
         awaitingGeometry.formIntersection(windows.keys)
         pendingReveals.formIntersection(windows.keys)
         updateTimer()
     }
     func update(_ window: HoverWindow) {
-        guard settings.enabled,bindings[window.id] != nil else { return }
+        guard settings.enabled,bindings[window.id]?.selectedEdge == window.edge else { return }
         guard settings.allowSpaceSwitch || window.onCurrentSpace else { remove(window.id); return }
         let previous = windows.updateValue(window,forKey:window.id)
         if window.completedMenuReveal {
@@ -215,7 +226,9 @@ final class HoverController {
                 previous?.onCurrentSpace == window.onCurrentSpace &&
                 !window.requiresRecall && trackers[window.id]?.entered == true
             tracker.entered = hoverRevealed || sameVisit
-            tracker.rearm = window.requiresRecall && window.containsTrigger(mouseInAX())
+            // A drop over the edge is not a new hover, even when the target
+            // is a visible background window instead of a tucked one.
+            tracker.rearm = window.containsTrigger(mouseInAX())
             trackers[window.id] = tracker
             updateTimer(); return
         }
@@ -239,12 +252,12 @@ final class HoverController {
         if let globalMonitor { NSEvent.removeMonitor(globalMonitor) }; globalMonitor = nil
         if let localMonitor { NSEvent.removeMonitor(localMonitor) }; localMonitor = nil
         windows.removeAll(); trackers.removeAll(); awaitingGeometry.removeAll(); wasInteracting = false
-        edgeOwner = nil; edgeConsumed = false
+        edgeOwner = nil; consumedSegment = nil
         pendingReveals.removeAll()
     }
     deinit { stop() }
     private func updateTimer() {
-        if windows.isEmpty { stop(); return }
+        if windows.isEmpty && consumedSegment == nil { stop(); return }
         if globalMonitor == nil {
             globalMonitor = NSEvent.addGlobalMonitorForEvents(matching:[.mouseMoved,.leftMouseDragged]) { [weak self] _ in self?.tick() }
             localMonitor = NSEvent.addLocalMonitorForEvents(matching:[.mouseMoved,.leftMouseDragged]) { [weak self] event in self?.tick(); return event }
@@ -257,6 +270,11 @@ final class HoverController {
     private func tick() {
         guard !suspended else { return }
         let pointer = mouseInAX()
+        if consumedSegment?.containsTrigger(pointer) == false { consumedSegment = nil }
+        if windows.isEmpty {
+            if consumedSegment == nil { stop() }
+            return
+        }
         let corner = SystemInterface.isHotCorner(pointer)
         let now = ProcessInfo.processInfo.systemUptime
         if !corner { guard now-lastTick >= 1.0/60 else { return }; lastTick = now }
@@ -268,7 +286,7 @@ final class HoverController {
                 tracker.rearm = window.containsTrigger(pointer)
                 trackers[id] = tracker
             }
-            pendingReveals.removeAll(); edgeOwner = nil; edgeConsumed = false
+            pendingReveals.removeAll(); edgeOwner = nil; consumedSegment = nil
             return
         }
         if interactionProvider() {
@@ -291,10 +309,9 @@ final class HoverController {
             // Preserve the owner while the pointer stays in its segment. For
             // overlapping segments prefer the foreground app, then list order.
             edgeOwner = candidates.first(where:{ windows[$0]?.pid != nil && windows[$0]?.pid == frontPID }) ?? candidates.first
-            edgeConsumed = false
         }
-        if let owner = edgeOwner,let window = windows[owner],window.onCurrentSpace,!window.requiresRecall,window.pid == frontPID,frontPID != nil {
-            edgeConsumed = true
+        if consumedSegment == nil,let owner = edgeOwner,let window = windows[owner],window.onCurrentSpace,!window.requiresRecall,window.pid == frontPID,frontPID != nil {
+            consumedSegment = window
         }
         var intents: [(UUID,Bool)] = []
         var applicationWindows: [[String:Any]]?
@@ -320,10 +337,10 @@ final class HoverController {
             }
             let background = !window.onCurrentSpace || (window.pid.map { $0 != frontPID } ?? false)
             let intent = tracker.sample(pointer,window:window,now:now,showDelay:settings.showDelay,hideDelay:settings.hideDelay,background:background,
-                                        allowReveal:id == edgeOwner && !edgeConsumed)
+                                        allowReveal:id == edgeOwner && consumedSegment == nil)
             trackers[id] = tracker
             if let intent {
-                if intent { edgeConsumed = true; pendingReveals.insert(id) }
+                if intent { consumedSegment = window; pendingReveals.insert(id) }
                 intents.append((id,intent))
             }
         }

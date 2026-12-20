@@ -6,6 +6,28 @@ extension CGRect {
 }
 enum RecoveryGeometry {
     enum Decision { case restore, preserveVisible, unknown }
+
+    // On disconnect macOS can move a tucked window to a different display,
+    // preserving its exposed strip but changing its position along the edge.
+    static func relocatedEdge(owned: CGRect, from old: CGRect, actual: CGRect, screens: [CGRect])
+        -> (screen: CGRect, edge: WindowEdge, strip: CGFloat)? {
+        guard !screens.contains(old), owned.size == actual.size else { return nil }
+        let destinations = screens.filter { $0.intersects(actual) }
+        guard destinations.count == 1, let screen = destinations.first else { return nil }
+        func exposed(_ frame: CGRect, on display: CGRect) -> (WindowEdge, CGFloat)? {
+            let part = display.intersection(frame)
+            guard !part.isNull, part.recoveryArea > 0, part.recoveryArea < frame.recoveryArea * 0.5 else { return nil }
+            if part.height == frame.height, part.width <= 100 {
+                if frame.minX < display.minX { return (.left,part.width) }
+                if frame.maxX > display.maxX { return (.right,part.width) }
+            }
+            if part.width == frame.width, part.height <= 100, frame.maxY > display.maxY { return (.bottom,part.height) }
+            return nil
+        }
+        guard let (edge,width) = exposed(owned,on:old), let (moved,strip) = exposed(actual,on:screen),
+              edge == moved, width == strip else { return nil }
+        return (screen,edge,strip)
+    }
     static func decide(actual: CGRect,owned: CGRect?,screens: [CGRect],onScreen: Bool) -> Decision {
         if let owned, abs(actual.minX-owned.minX)<2, abs(actual.minY-owned.minY)<2,
            abs(actual.width-owned.width)<2, abs(actual.height-owned.height)<2 { return .restore }

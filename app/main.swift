@@ -13,6 +13,7 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
     let dockPresence = DockPresenceController()
     var hoverWindows: [UUID:HoverWindow] = [:]
     var hoverDiscoveryTimer: Timer?
+    private var displayFrames = NSScreen.screens.map(\.frame)
     private var startupRecoveryPending = true
     private var statusClickMonitor: Any?
     private var statusClick: (id: UUID,window: WindowIdentity,frame: CGRect)?
@@ -44,7 +45,8 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
             self.toggler.setVisible(show,binding:binding,window:self.hoverWindows[id]?.identity)
         }
         toggler.onWindowState = { [weak self] snapshot in
-            self?.hoverWindows[snapshot.id] = snapshot; self?.hover.update(snapshot)
+            guard let self,self.store.bindings.contains(where:{ $0.id == snapshot.id && $0.selectedEdge == snapshot.edge }) else { return }
+            self.hoverWindows[snapshot.id] = snapshot; self.hover.update(snapshot)
         }
         toggler.onWindowRemoved = { [weak self] id in
             self?.hoverWindows.removeValue(forKey:id); self?.hover.remove(id)
@@ -148,6 +150,14 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
         guard !terminationPending,let id = sender.representedObject as? UUID,
               let binding = store.bindings.first(where:{ $0.id == id }) else { return }
         toggler.revealFromMenu(binding)
+    }
+    func applicationDidChangeScreenParameters(_ notification: Notification) {
+        let current = NSScreen.screens.map(\.frame)
+        guard mainWindow != nil,!terminationPending,current != displayFrames else { return }
+        displayFrames = current
+        toggler.displaysChanged()
+        hover.stop(); hoverWindows.removeAll()
+        refreshHoverTargets()
     }
     func refreshHoverTargets() {
         guard !terminationPending else { return }

@@ -157,6 +157,12 @@ struct HoverSettings: Codable, Equatable {
     var topHideMode: TopHideMode = .minimize
     var allowSpaceSwitch = true
     static func boundedRevealWidth(_ value: Double) -> Double { value.isFinite ? max(0,min(100,value.rounded())):defaultRevealWidth }
+    // Extra title-bar pixels forced on screen must not intercept another app's controls.
+    // HoverWindow applies the independent 3pt minimum along the screen edge.
+    func triggerWidth(for edge: WindowEdge,visibleStrip: CGRect) -> CGFloat {
+        guard edge != .top,!visibleStrip.isNull else { return 0 }
+        return min(CGFloat(revealWidth),edge == .bottom ? visibleStrip.height:visibleStrip.width)
+    }
     static func boundedDuration(_ value: Double) -> Double { value.isFinite ? max(0,min(1,value)):defaultDuration }
     init(enabled: Bool = true, showDelay: Double = 0, hideDelay: Double = 0,
          showDuration: Double = defaultDuration, hideDuration: Double = defaultDuration, revealWidth: Double = defaultRevealWidth,
