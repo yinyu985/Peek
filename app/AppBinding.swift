@@ -76,7 +76,9 @@ struct AppBinding: Codable, Identifiable {
     // Missing on older bindings: a saved shortcut used both triggers.
     var shortcutOnly: Bool?
     var trigger: BindingTrigger { shortcut == nil ? .hover : (shortcutOnly == true ? .keyboard : .both) }
-    var allowsHover: Bool { trigger != .keyboard }
+    var paused: Bool? // Missing on older bindings.
+    var isPaused: Bool { paused == true }
+    var allowsHover: Bool { !isPaused && trigger != .keyboard }
     var edge: WindowEdge?
     var windowTitle: String?
     var selectedEdge: WindowEdge { edge ?? .top }
@@ -268,6 +270,14 @@ final class BindingStore {
         item.edge = .right
         if let existing = bindings.first(where:{$0.bundleID == item.bundleID}) { return existing.id }
         try save(bindings + [item]); output("binding_added",["binding":item.id.uuidString,"bundle":item.bundleID]); return item.id
+    }
+    @discardableResult func togglePause(_ id: UUID) throws -> AppBinding? {
+        var next = bindings
+        guard let index = next.firstIndex(where:{ $0.id == id }) else { return nil }
+        next[index].paused = next[index].isPaused ? nil : true
+        try save(next)
+        output("binding_pause_changed",["binding":id.uuidString,"paused":next[index].isPaused])
+        return next[index]
     }
     func setShortcut(_ shortcut: Shortcut?, for id: UUID, shortcutOnly: Bool? = nil) throws {
         if let shortcut,bindings.contains(where:{$0.id != id && $0.shortcut?.matches(shortcut) == true}) {

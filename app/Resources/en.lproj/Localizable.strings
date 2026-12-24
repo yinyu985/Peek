@@ -137,6 +137,14 @@
 "{0}：{1}" = "{0}: {1}";
 "删除 {0}" = "Remove {0}";
 "删除绑定" = "Remove binding";
+"暂停" = "Pause";
+"恢复" = "Resume";
+"已暂停" = "Paused";
+"暂停 {0}" = "Pause {0}";
+"恢复 {0}" = "Resume {0}";
+"显示所有窗口并暂停快捷键和悬停管理" = "Show all windows and pause shortcuts and hover.";
+"恢复快捷键和悬停管理" = "Resume shortcuts and hover.";
+"已暂停，但未能显示所有窗口。" = "Paused, but some windows could not be shown.";
 "已停用" = "Disabled";
 "隐藏位置" = "Position";
 "隐藏位置：" = "Hide position: ";

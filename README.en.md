@@ -30,6 +30,8 @@ When you’re writing, you might need a figure from a website or a place to save
 
 Choose hover, a shortcut, or both for each app. You can also bring a window forward from Peek’s menu. Hover and shortcuts keep working when you close settings.
 
+Click **Pause** next to the trash icon to show the app’s windows on the current desktop and turn off its shortcut and hover controls. Click **Resume** to use your saved settings again. With hover and auto-hide enabled, a window under the pointer stays open. Otherwise it hides after the usual delay, without a mouse movement.
+
 <p align="center">
   <a href="docs/images/applications.png"><img src="docs/images/applications.png" width="600" alt="Example settings for Safari, Notes, and Reminders"></a><br>
   <em>Example settings in Chinese. You start with an empty list and choose your own shortcuts.</em>
@@ -39,10 +41,12 @@ Choose hover, a shortcut, or both for each app. You can also bring a window forw
 
 Keep chat at the top right and Calendar at the bottom right. Hover near the top of the right edge and only chat appears. Even if the two windows overlap, a single hover brings up just one.
 
+If you have a second display on the right, try keeping chat on the left edge of your main display. If the Dock is there too, Peek leaves the section along its icons free, even when the Dock is hidden. Hover over the window strip above or below the Dock to bring chat back.
+
 ## Make the windows feel right
 
 - **Keep your preferred size.** Widen Calendar and it stays that wide next time. Dragging it to the middle of the screen leaves your chosen edge in place.
-- **Set the timing.** Windows appear instantly by default. Add a hover delay to avoid accidental triggers, or adjust the slide duration separately for showing and hiding.
+- **Set the timing.** Set separate show and hide durations. At zero seconds, Peek tries to snap windows into place on the left, right, and bottom edges. It may briefly disable the target app’s enhanced accessibility mode while writing a position, then immediately try to restore it. Peek skips this step when VoiceOver or Switch Control is on. Some apps may still animate.
 - **Switch desktops.** Peek can take you to the desktop that holds your window. Turn this off if you prefer to stay on your current desktop.
 
 ## Bring a window back from the top

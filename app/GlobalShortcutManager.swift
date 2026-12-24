@@ -57,7 +57,7 @@ final class GlobalShortcutManager {
     }
     func reload(_ bindings: [AppBinding]) {
         suspend(); errors.removeAll()
-        for binding in bindings {
+        for binding in bindings where !binding.isPaused {
             guard let shortcut = binding.shortcut else { continue }
             if let error = register(shortcut,for:binding.id) { errors[binding.id] = error; output("hotkey_registration_failed",["binding":binding.id.uuidString,"reason":Localization.messageKey(error) ?? "register_failed","message":error]) }
         }

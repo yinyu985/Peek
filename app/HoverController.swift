@@ -32,6 +32,9 @@ enum SystemInterface {
     }
     static var isPresented: Bool {
         guard let list = ApplicationHoverArea.visibleWindows() else { return true }
+        return isPresented(in:list)
+    }
+    static func isPresented(in list: [[String:Any]]) -> Bool {
         let dockPIDs = Set(NSRunningApplication.runningApplications(withBundleIdentifier:"com.apple.dock").map(\.processIdentifier))
         return hasSystemOverlay(in:list,dockPIDs:dockPIDs)
     }
@@ -47,6 +50,48 @@ enum SystemInterface {
             if frame.width > 400 && frame.height > 300 { return true }
         }
         return false
+    }
+}
+// WindowServer can report the entire display for the Dock. Its AX list
+// instead keeps the icon strip's span even when parked just off screen.
+struct DockStrip {
+    let frame: CGRect
+    let screen: CGRect
+    let edge: WindowEdge
+
+    // A floating or magnified Dock need not touch the physical edge. Match
+    // its host once, then project the list's entire span onto that edge.
+    init?(frame: CGRect,vertical: Bool,orientation: String?,screens: [CGRect]) {
+        let edges: [WindowEdge] = !vertical ? [.bottom] :
+            (orientation == "left" ? [.left] : orientation == "right" ? [.right] : [.left,.right])
+        var nearest: (screen: CGRect,edge: WindowEdge,distance: CGFloat)?
+        for s in screens {
+            guard vertical ? (s.minY..<s.maxY).contains(frame.midY) : (s.minX..<s.maxX).contains(frame.midX) else { continue }
+            for side in edges {
+                let distance = vertical ? abs(frame.midX - (side == .left ? s.minX : s.maxX)) : abs(frame.midY - s.maxY)
+                if distance < (nearest?.distance ?? .infinity) { nearest = (s,side,distance) }
+            }
+        }
+        guard let nearest else { return nil }
+        self.frame = frame; screen = nearest.screen; edge = nearest.edge
+    }
+
+    // Caller already hit-tested the binding's trigger. Position along the
+    // other axis (and thus the speed of the Dock animation) is irrelevant.
+    func covers(_ point: CGPoint,edge: WindowEdge,screen: CGRect) -> Bool {
+        guard edge == self.edge,screen == self.screen else { return false }
+        return edge == .bottom ? (frame.minX..<frame.maxX).contains(point.x) : (frame.minY..<frame.maxY).contains(point.y)
+    }
+
+    func blocksQueuedReveal(_ point: CGPoint,edge: WindowEdge,triggerWidth: CGFloat) -> Bool {
+        guard screen.contains(point),covers(point,edge:edge,screen:screen) else { return false }
+        let width = max(3,triggerWidth)
+        switch edge {
+        case .left: return point.x < max(screen.minX+width,frame.maxX)
+        case .right: return point.x >= min(screen.maxX-width,frame.minX)
+        case .bottom: return point.y >= min(screen.maxY-width,frame.minY)
+        case .top: return false
+        }
     }
 }
 struct HoverWindow {
@@ -66,9 +111,13 @@ struct HoverWindow {
     // live visibility is unknown. Never treat this as confirmed hidden state.
     var recallPending = false
     var manuallyMinimized = false
+    var resumed = false
     var completedHoverReveal = false
     var completedMenuReveal = false
     var requiresRecall: Bool { hidden || recallPending || manuallyMinimized }
+    func isBackground(frontPID: pid_t?) -> Bool {
+        !onCurrentSpace || (pid.map { $0 != frontPID } ?? false)
+    }
     func allowsHover(topEnabled: Bool) -> Bool {
         // A saved segment without a live target is only a launch/reopen shortcut.
         edge != .top || topEnabled || (identity != nil && (hidden || recallPending))
@@ -188,8 +237,48 @@ final class HoverController {
         return CGPoint(x:point.x,y:(NSScreen.screens.first?.frame.maxY ?? 0)-point.y)
     }
     private func mouseInAX() -> CGPoint { pointerProvider() }
-    var suspended = false
+    var suspended = false {
+        didSet { if !suspended { scheduleSample() } }
+    }
     private var lastTick: TimeInterval = 0
+    private var nextSample: TimeInterval = 0
+    private var lastPassiveScan: TimeInterval = 0
+    private var dockSample: DockStrip?
+    private var dockLastSuccess: TimeInterval = -.infinity
+    private var dockLastRead: TimeInterval = -.infinity
+    private var dockRead: UUID?
+
+    // Learn the resting span before a fast approach starts the Dock animation.
+    // Use existing discovery updates, not an additional polling timer.
+    private func refreshDock() {
+        guard dockRead == nil else { return }
+        let token = UUID(); dockRead = token
+        DispatchQueue.global(qos:.userInitiated).async { [weak self] in
+            let strip = DockStrip.current()
+            DispatchQueue.main.async { [weak self] in
+                guard let self,self.dockRead == token else { return }
+                self.dockRead = nil
+                self.dockLastRead = ProcessInfo.processInfo.systemUptime
+                if let strip {
+                    if self.dockSample?.frame != strip.frame || self.dockSample?.screen != strip.screen || self.dockSample?.edge != strip.edge {
+                        output("dock_strip",["edge":strip.edge.rawValue,"x":strip.frame.minX,"y":strip.frame.minY,"width":strip.frame.width,"height":strip.frame.height,"screen_x":strip.screen.minX,"screen_y":strip.screen.minY])
+                    }
+                    self.dockSample = strip; self.dockLastSuccess = self.dockLastRead
+                } else if self.dockLastRead-self.dockLastSuccess > 5,self.dockSample != nil {
+                    self.dockSample = nil; output("dock_strip_unavailable")
+                }
+                // Finish the pending edge sample now, not one 60 Hz frame later.
+                // tick reads the current pointer and rechecks eligibility.
+                if self.edgeOwner != nil { self.tick(immediate:true) }
+            }
+        }
+    }
+    private func dockAllowsReveal(_ window: HoverWindow,at point: CGPoint,now: TimeInterval) -> Bool? {
+        let stale = now-dockLastRead >= 0.25
+        if stale { refreshDock() }
+        if dockSample?.covers(point,edge:window.edge,screen:window.screen) == true { return false }
+        return stale ? nil : true
+    }
     func configure(_ items: [AppBinding],settings: HoverSettings = HoverSettings()) {
         self.settings = settings
         let items = items.filter(\.allowsHover)
@@ -202,12 +291,16 @@ final class HoverController {
         trackers = trackers.filter { windows[$0.key] != nil }
         awaitingGeometry.formIntersection(windows.keys)
         pendingReveals.formIntersection(windows.keys)
-        updateTimer()
+        updateMonitoring()
     }
     func update(_ window: HoverWindow) {
         guard settings.enabled,bindings[window.id]?.selectedEdge == window.edge else { return }
         guard settings.allowSpaceSwitch || window.onCurrentSpace else { remove(window.id); return }
         let previous = windows.updateValue(window,forKey:window.id)
+        if window.edge != .top,ProcessInfo.processInfo.systemUptime-dockLastRead >= 1 { refreshDock() }
+        // Coalesce snapshots from the same discovery pass. Re-sample even a
+        // stationary pointer after a reveal, resize or missed mouse event.
+        defer { updateMonitoring() }
         if window.completedMenuReveal {
             // Start a new visit. Leaving the window to click its menu item must not hide it again.
             trackers[window.id] = HoverTracker()
@@ -217,7 +310,9 @@ final class HoverController {
             tracker.outsideSince = nil; tracker.fired = false; tracker.entered = true
             trackers[window.id] = tracker
         }
-        let hoverRevealed = window.completedHoverReveal && pendingReveals.remove(window.id) != nil
+        // Resume starts a visit even when the pointer is over Peek, not the
+        // target. Reuse normal leave timing and all keep-open checks.
+        let beginVisit = window.resumed || (window.completedHoverReveal && pendingReveals.remove(window.id) != nil)
         if !interactionProvider(),!wasInteracting,window.observedAt >= geometryAfter,
            awaitingGeometry.remove(window.id) != nil {
             var tracker = HoverTracker(); tracker.update(hidden:window.requiresRecall)
@@ -225,49 +320,81 @@ final class HoverController {
             let sameVisit = window.identity != nil && previous?.identity == window.identity &&
                 previous?.onCurrentSpace == window.onCurrentSpace &&
                 !window.requiresRecall && trackers[window.id]?.entered == true
-            tracker.entered = hoverRevealed || sameVisit
+            tracker.entered = beginVisit || sameVisit
             // A drop over the edge is not a new hover, even when the target
             // is a visible background window instead of a tucked one.
             tracker.rearm = window.containsTrigger(mouseInAX())
             trackers[window.id] = tracker
-            updateTimer(); return
+            return
         }
         // Geometry refreshes must not restart dwell timers or lose leave tracking.
-        if !hoverRevealed,let previous, previous.hidden == window.hidden, previous.recallPending == window.recallPending,
+        if !beginVisit,let previous, previous.hidden == window.hidden, previous.recallPending == window.recallPending,
            previous.manuallyMinimized == window.manuallyMinimized,previous.edge == window.edge,
            previous.screen == window.screen, previous.identity == window.identity,
            previous.onCurrentSpace == window.onCurrentSpace { return }
         var tracker = HoverTracker(); tracker.update(hidden:window.requiresRecall)
         // A Hover reveal owns the leave gesture even if the pointer moves away
         // before the restored window can receive a sample inside its content.
-        tracker.entered = hoverRevealed
+        tracker.entered = beginVisit
         let point = mouseInAX()
         tracker.rearm = window.hidden && window.manualHide && window.containsTrigger(point)
         output("hover_tracking",["binding":window.id.uuidString,"hidden":window.hidden,"recall_pending":window.recallPending,"rearm":tracker.rearm,"mouse_x":point.x,"mouse_y":point.y,"screen_x":window.screen.minX,"screen_y":window.screen.minY,"screen_width":window.screen.width,"screen_height":window.screen.height])
-        trackers[window.id] = tracker; updateTimer()
+        trackers[window.id] = tracker
     }
-    func remove(_ id: UUID) { windows.removeValue(forKey:id); trackers.removeValue(forKey:id); awaitingGeometry.remove(id); pendingReveals.remove(id); updateTimer() }
+    func remove(_ id: UUID) { windows.removeValue(forKey:id); trackers.removeValue(forKey:id); awaitingGeometry.remove(id); pendingReveals.remove(id); updateMonitoring() }
     func stop() {
         timer?.invalidate(); timer = nil
         if let globalMonitor { NSEvent.removeMonitor(globalMonitor) }; globalMonitor = nil
         if let localMonitor { NSEvent.removeMonitor(localMonitor) }; localMonitor = nil
         windows.removeAll(); trackers.removeAll(); awaitingGeometry.removeAll(); wasInteracting = false
+        dockSample = nil; dockRead = nil; dockLastRead = -.infinity; dockLastSuccess = -.infinity
         edgeOwner = nil; consumedSegment = nil
         pendingReveals.removeAll()
     }
     deinit { stop() }
-    private func updateTimer() {
+    private func updateMonitoring() {
         if windows.isEmpty && consumedSegment == nil { stop(); return }
         if globalMonitor == nil {
-            globalMonitor = NSEvent.addGlobalMonitorForEvents(matching:[.mouseMoved,.leftMouseDragged]) { [weak self] _ in self?.tick() }
-            localMonitor = NSEvent.addLocalMonitorForEvents(matching:[.mouseMoved,.leftMouseDragged]) { [weak self] event in self?.tick(); return event }
+            let mask: NSEvent.EventTypeMask = [.mouseMoved,.leftMouseDragged,.leftMouseUp,.rightMouseUp,.otherMouseUp]
+            globalMonitor = NSEvent.addGlobalMonitorForEvents(matching:mask) { [weak self] in self?.mouseEvent($0) }
+            localMonitor = NSEvent.addLocalMonitorForEvents(matching:mask) { [weak self] event in self?.mouseEvent(event); return event }
         }
-        if timer == nil {
-            let value = Timer(timeInterval:0.05,repeats:true) { [weak self] _ in self?.tick() }
-            value.tolerance = 0.01; RunLoop.main.add(value,forMode:.common); timer = value
+        scheduleSample()
+    }
+    private func mouseEvent(_ event: NSEvent) {
+        guard !suspended else { return }
+        switch event.type {
+        case .leftMouseDragged:
+            // Even a drag shorter than one frame must wait for fresh geometry.
+            wasInteracting = true; awaitingGeometry.formUnion(windows.keys)
+            scheduleSample(after:0.25)
+        case .leftMouseUp: scheduleSample(after:0.21)
+        case .mouseMoved:
+            // Coalesce high-rate events before querying screens or button state.
+            let remaining = lastTick + 1.0/60 - ProcessInfo.processInfo.systemUptime
+            if remaining <= 0 { tick() }
+            else if settings.showDelay == 0,edgeOwner == nil,consumedSegment == nil,!wasInteracting,
+                    let point = event.cgEvent?.location,windows.values.contains(where:{ $0.containsTrigger(point) && $0.allowsHover(topEnabled:settings.topEnabled) }) {
+                // Don't throttle the first contact with a trigger. The event
+                // is only a hint; never act on a stale event coordinate.
+                tick(immediate:true)
+            } else { scheduleSample(after:remaining) }
+        default: tick()
         }
     }
-    private func tick() {
+    // One wake-up for the earliest outstanding deadline. An ordinary stationary
+    // pointer owns no timer. Never drop the last move of a throttled burst.
+    private func scheduleSample(after delay: TimeInterval = 0) {
+        guard !suspended,!windows.isEmpty || consumedSegment != nil else { return }
+        let due = ProcessInfo.processInfo.systemUptime + delay
+        if timer != nil,nextSample <= due + 0.0005 { return }
+        timer?.invalidate(); nextSample = due
+        let value = Timer(fire:Date(timeIntervalSinceNow:delay),interval:0,repeats:false) { [weak self] _ in
+            self?.timer = nil; self?.tick()
+        }
+        timer = value; RunLoop.main.add(value,forMode:.common)
+    }
+    private func tick(immediate: Bool = false) {
         guard !suspended else { return }
         let pointer = mouseInAX()
         if consumedSegment?.containsTrigger(pointer) == false { consumedSegment = nil }
@@ -277,8 +404,52 @@ final class HoverController {
         }
         let corner = SystemInterface.isHotCorner(pointer)
         let now = ProcessInfo.processInfo.systemUptime
-        if !corner { guard now-lastTick >= 1.0/60 else { return }; lastTick = now }
-        if corner || SystemInterface.isPresented {
+        let remaining = lastTick + 1.0/60 - now
+        if !immediate,!corner,remaining > 0 { scheduleSample(after:remaining); return }
+        lastTick = now
+        timer?.invalidate(); timer = nil
+        if !corner,interactionProvider() {
+            wasInteracting = true
+            awaitingGeometry.formUnion(windows.keys)
+            scheduleSample(after:max(0.1,PointerInteraction.releaseDelay))
+            return
+        }
+        if !corner,wasInteracting {
+            wasInteracting = false
+            geometryAfter = now
+            onInteractionEnded?() // Read fresh AX frames before any leave decision.
+        }
+        // Use local geometry first. Ordinary moves outside any active gesture
+        // need neither a Dock query nor a list of all on-screen windows.
+        let frontPID = foregroundProvider()
+        var checkOverlay = false
+        var passive = false
+        for (id,window) in windows where !awaitingGeometry.contains(id) && window.allowsHover(topEnabled:settings.topEnabled) {
+            guard let tracker = trackers[id] else { continue }
+            if window.containsTrigger(pointer) {
+                if consumedSegment == nil && !tracker.rearm && !tracker.fired { checkOverlay = true }
+            } else if !window.requiresRecall {
+                if window.containsOpenArea(pointer) {
+                    if tracker.outsideSince != nil || (window.frame.contains(pointer) &&
+                        (tracker.fired || (!tracker.entered && !window.isBackground(frontPID:frontPID)))) { checkOverlay = true }
+                } else {
+                    if tracker.entered && !tracker.fired { checkOverlay = true }
+                    if window.onCurrentSpace,window.edge == .top,settings.topHideMode == .appHide,window.pid != nil {
+                        passive = true
+                    }
+                }
+            }
+        }
+        // A sibling can start a visit on its own. Limit only passive searches;
+        // leaving an active visit always uses fresh z-order without waiting.
+        if passive && !checkOverlay {
+            let wait = lastPassiveScan + 0.1 - now
+            if wait > 0 { scheduleSample(after:wait) } else { checkOverlay = true }
+        }
+        let needsList = !corner && checkOverlay
+        let scene = needsList ? ApplicationHoverArea.visibleWindows() : nil
+        if needsList { lastPassiveScan = now }
+        if corner || (needsList && (scene.map { SystemInterface.isPresented(in:$0) } ?? true)) {
             // Discard elapsed dwell/leave time. Closing Launchpad must not
             // immediately replay an old hide or reveal gesture.
             for (id,window) in windows {
@@ -289,17 +460,6 @@ final class HoverController {
             pendingReveals.removeAll(); edgeOwner = nil; consumedSegment = nil
             return
         }
-        if interactionProvider() {
-            wasInteracting = true
-            awaitingGeometry.formUnion(windows.keys)
-            return
-        }
-        if wasInteracting {
-            wasInteracting = false
-            geometryAfter = ProcessInfo.processInfo.systemUptime
-            onInteractionEnded?() // Read fresh AX frames before any leave decision.
-        }
-        let frontPID = foregroundProvider()
         let candidates = bindingOrder.filter { id in
             !awaitingGeometry.contains(id) && windows[id].map { window in
                 window.allowsHover(topEnabled:settings.topEnabled) && window.containsTrigger(pointer)
@@ -314,36 +474,54 @@ final class HoverController {
             consumedSegment = window
         }
         var intents: [(UUID,Bool)] = []
-        var applicationWindows: [[String:Any]]?
-        var readApplicationWindows = false
+        var deadline: TimeInterval?
         for id in bindingOrder {
             guard let window = windows[id],!awaitingGeometry.contains(id),var tracker = trackers[id] else { continue }
             // Disabling the experiment still permits recall of an owned hidden
             // window, but must never enqueue another top hide.
             guard window.allowsHover(topEnabled:settings.topEnabled) else { continue }
             if !window.requiresRecall,window.onCurrentSpace,window.edge == .top,settings.topHideMode == .appHide,
-               let pid = window.pid,!window.containsOpenArea(pointer),!window.containsTrigger(pointer) {
-                if !readApplicationWindows {
-                    applicationWindows = ApplicationHoverArea.visibleWindows(); readApplicationWindows = true
-                }
-                let inside = ApplicationHoverArea.contains(pointer,pid:pid,windows:applicationWindows)
+               let pid = window.pid,let scene,!window.containsOpenArea(pointer),!window.containsTrigger(pointer) {
+                let inside = ApplicationHoverArea.contains(pointer,pid:pid,windows:scene)
                 if inside != false {
                     // Unknown geometry must not hide an application. A real
                     // sibling also starts leave tracking without changing binding.
                     tracker.outsideSince = nil; tracker.fired = false
                     if inside == true { tracker.entered = true }
+                    // A panel can close under a stationary pointer.
+                    scheduleSample(after:0.35)
                     trackers[id] = tracker; continue
                 }
             }
-            let background = !window.onCurrentSpace || (window.pid.map { $0 != frontPID } ?? false)
+            let background = window.isBackground(frontPID:frontPID)
+            var allowReveal = id == edgeOwner && consumedSegment == nil
+            if allowReveal,window.edge != .top,window.requiresRecall || background,!tracker.rearm,!tracker.fired {
+                // Pending reads preserve dwell time. A hit on the Dock resets
+                // dwell without consuming the free sections of the same edge.
+                guard let allowed = dockAllowsReveal(window,at:pointer,now:now) else {
+                    tracker.outsideSince = nil; trackers[id] = tracker; continue
+                }
+                allowReveal = allowed
+            }
             let intent = tracker.sample(pointer,window:window,now:now,showDelay:settings.showDelay,hideDelay:settings.hideDelay,background:background,
-                                        allowReveal:id == edgeOwner && consumedSegment == nil)
+                                        allowReveal:allowReveal)
             trackers[id] = tracker
+            if !tracker.fired {
+                if let since = tracker.edgeSince,id == edgeOwner,consumedSegment == nil,window.requiresRecall || background {
+                    deadline = min(deadline ?? .infinity,since + settings.showDelay)
+                }
+                if let since = tracker.outsideSince,tracker.entered {
+                    deadline = min(deadline ?? .infinity,since + settings.hideDelay)
+                }
+            }
             if let intent {
                 if intent { consumedSegment = window; pendingReveals.insert(id) }
                 intents.append((id,intent))
             }
         }
+        // While a delay is running, detect intervening system overlays, but
+        // don't keep ticking after a gesture has fired or been cancelled.
+        if let deadline { scheduleSample(after:min(0.15,max(0,deadline-ProcessInfo.processInfo.systemUptime))) }
         // Finish sampling before callbacks can change focus or window state.
         for (id,intent) in intents {
             let frame = windows[id]?.frame ?? .zero

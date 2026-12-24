@@ -91,8 +91,12 @@ private enum Layout {
 // These columns fill a 428pt card, including its side insets.
 // Keep slots even when their content is empty or hidden.
 private enum ApplicationRowLayout {
-    static let widths: [CGFloat] = [24,114,72,84,66,24]
-    static let gaps: [CGFloat] = [6,6,6,6,4]
+    // Keep the shortcut and action columns fixed. English needs extra room for
+    // “↓ Bottom” and “Hover only”; only the app name can truncate.
+    static var widths: [CGFloat] {
+        Localization.language == .english ? [24,96,70,76,66,24,24] : [24,114,60,68,66,24,24]
+    }
+    static let gaps: [CGFloat] = [6,6,6,6,4,4]
     static let inset: CGFloat = 10
     static let trailingInset: CGFloat = 6
 }
@@ -259,7 +263,7 @@ private enum PickerLayout {
     static func inset(for width: CGFloat) -> CGFloat { width <= 84 ? 4:6 }
     static let indicatorWidth: CGFloat = 6
     static let indicatorGap: CGFloat = 4
-    static func font(in bounds: NSRect) -> NSFont { .systemFont(ofSize:bounds.width <= 74 ? 11:12) }
+    static func font(in bounds: NSRect) -> NSFont { .systemFont(ofSize:bounds.width <= 84 ? 11:12) }
     static func textRect(in bounds: NSRect) -> NSRect {
         let inset = inset(for:bounds.width)
         let height = ("Ag" as NSString).size(withAttributes:[.font:font(in:bounds)]).height
@@ -281,7 +285,7 @@ private class ActionButton: NSButton {
     override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsets(top:0,left:0,bottom:0,right:0) }
     var showsDisclosure: Bool { false }
     var disclosureExpanded = false { didSet { needsDisplay = true; setAccessibilityValue(showsDisclosure ? (disclosureExpanded ? L("已展开"):L("已收起")):nil) } }
-    var isDestructive = false
+    var isRowAction = false
     var isNavigation = false
     var isChip = false
     // One primary action per page; only its text uses the accent color.
@@ -315,7 +319,7 @@ private class ActionButton: NSButton {
             let pill = NSBezierPath(roundedRect:NSRect(x:0.5,y:0.5,width:bounds.width-1,height:bounds.height-1),xRadius:radius,yRadius:radius)
             Ink.accent.withAlphaComponent(0.10).setFill(); pill.fill()
             Ink.accent.withAlphaComponent(0.34).setStroke(); pill.lineWidth = 1; pill.stroke()
-        } else if isDestructive && isEnabled && (hovered || isHighlighted) {
+        } else if isRowAction && isEnabled && (hovered || isHighlighted) {
             Ink.danger.withAlphaComponent(isHighlighted ? 0.20:0.13).setFill()
             NSBezierPath(roundedRect:bounds,xRadius:radius,yRadius:radius).fill()
         } else if isChip {
@@ -328,7 +332,7 @@ private class ActionButton: NSButton {
         if hasError { color = Ink.danger }
         else if isRecordingShortcut { color = Ink.accent }
         else if !isEnabled { color = Ink.low }
-        else if isDestructive { color = hovered || isHighlighted ? Ink.danger:Ink.mid }
+        else if isRowAction { color = hovered || isHighlighted ? Ink.danger:Ink.mid }
         else if selected { color = Ink.hi }
         else if isChip { color = isPrimary ? Ink.accent:isSecondary ? Ink.mid:Ink.hi }
         else { color = hovered || isHighlighted ? Ink.hi : Ink.mid }
@@ -341,10 +345,10 @@ private class ActionButton: NSButton {
         let x = title.isEmpty && image != nil ? (bounds.width-iconSide)/2 : alignment == .left ? (isNavigation ? 12:10):max(4,(bounds.width-textSize.width-imageWidth)/2)
         if let image {
             let tint = NSImage.SymbolConfiguration(paletteColors:[color])
-            let config = isDestructive ? NSImage.SymbolConfiguration(pointSize:12,weight:.medium).applying(tint):tint
+            let config = isRowAction ? NSImage.SymbolConfiguration(pointSize:12,weight:.medium).applying(tint):tint
             let tinted = image.withSymbolConfiguration(config) ?? image
-            let size = isDestructive ? tinted.size:NSSize(width:iconSide,height:iconSide)
-            tinted.draw(in:NSRect(x:isDestructive ? bounds.midX-size.width/2:x,y:bounds.midY-size.height/2,width:size.width,height:size.height),from:.zero,operation:.sourceOver,fraction:1,respectFlipped:true,hints:nil)
+            let size = isRowAction ? tinted.size:NSSize(width:iconSide,height:iconSide)
+            tinted.draw(in:NSRect(x:isRowAction ? bounds.midX-size.width/2:x,y:bounds.midY-size.height/2,width:size.width,height:size.height),from:.zero,operation:.sourceOver,fraction:1,respectFlipped:true,hints:nil)
         }
         let paragraph = NSMutableParagraphStyle(); paragraph.lineBreakMode = .byTruncatingMiddle
         paragraph.alignment = alignment == .left ? .left:.center
@@ -563,6 +567,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private var recordingPulse = false
     var onPrepareChange: ((UUID,@escaping (Bool)->Void)->Void)?
     var onBindingRemoved: ((UUID)->Void)?
+    var onPauseChanged: ((AppBinding)->Void)?
     var onBindingsChanged: (()->Void)?
     var onRecordingChanged: ((Bool)->Void)?
     var onMenuBarIconChanged: (()->Void)?
@@ -1163,7 +1168,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         var reasons: [String] = []
         if recordingID != id,let error = hotkeys.errors[id] { reasons.append(Localization.refresh(error)) }
         if let status = bindingStatus[id],status.kind == .error,!status.message.isEmpty { reasons.append(status.message) }
-        if binding.selectedEdge == .top,!store.hoverSettings.topEnabled {
+        if !binding.isPaused,binding.selectedEdge == .top,!store.hoverSettings.topEnabled {
             reasons.append(L("顶部收放已关闭。此绑定保留原位置，但不会自动收起。已收起的窗口仍可召回；可在下拉框选择其他位置，或到“通用”开启顶部收放。"))
         }
         return reasons.isEmpty ? nil:reasons.joined(separator:" ")
@@ -1198,6 +1203,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         window?.contentView?.layoutSubtreeIfNeeded()
         card.scrollToVisible(card.bounds)
     }
+    private func updatePauseButton(_ button: ActionButton,binding: AppBinding) {
+        let paused = binding.isPaused
+        let label = paused ? L("恢复 {0}",binding.name) : L("暂停 {0}",binding.name)
+        button.image = NSImage(systemSymbolName:paused ? "play.fill":"pause.fill",accessibilityDescription:label)
+        button.toolTip = paused ? L("恢复"):L("暂停")
+        button.setAccessibilityHelp(paused ? L("恢复快捷键和悬停管理"):L("显示所有窗口并暂停快捷键和悬停管理"))
+        button.setAccessibilityLabel(label)
+        button.needsDisplay = true
+    }
     func reload() {
         let section = currentSection
         stopRecording(); shortcutButtons.removeAll(); directionButtons.removeAll(); triggerButtons.removeAll(); issueBorders.removeAll(); onBindingsChanged?()
@@ -1217,10 +1231,25 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             let shortcut = ActionButton("") { [weak self] in self?.record(binding.id) }
             shortcutButtons[binding.id] = shortcut; shortcut.font = .monospacedSystemFont(ofSize:11,weight:.medium); shortcut.isChip = true
             updateShortcutButton(shortcut,binding:binding)
+            let pause = ActionButton("",action:{})
+            updatePauseButton(pause,binding:binding)
+            pause.actionBlock = { [weak self,weak pause] in
+                guard let self,let pause else { return }
+                self.stopRecording(); self.closeOptions()
+                do {
+                    guard let updated = try self.store.togglePause(binding.id) else { return }
+                    self.bindingStatus.removeValue(forKey:binding.id)
+                    self.hotkeys.reload(self.store.bindings)
+                    self.updatePauseButton(pause,binding:updated)
+                    self.onPauseChanged?(updated)
+                    self.onBindingsChanged?()
+                    self.refreshShortcutStates()
+                    self.setStatus("")
+                } catch { self.setStatus(error.localizedDescription) }
+            }
             let remove = ActionButton("") { [weak self] in self?.remove(binding.id) }
             remove.image = NSImage(systemSymbolName:"trash",accessibilityDescription:L("删除 {0}",binding.name))
             remove.setAccessibilityLabel(L("删除 {0}",binding.name)); remove.toolTip = L("删除绑定")
-            remove.isDestructive = true
             let inactiveTop = binding.selectedEdge == .top && !store.hoverSettings.topEnabled
             let direction = DropdownButton(inactiveTop ? L("已停用"):binding.selectedEdge.title,action:{})
             directionButtons[binding.id] = direction
@@ -1236,10 +1265,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                 control.translatesAutoresizingMaskIntoConstraints = false; control.heightAnchor.constraint(equalToConstant:Layout.bindingControlHeight).isActive = true
                 control.setContentCompressionResistancePriority(.defaultHigh,for:.horizontal)
             }
-            remove.heightAnchor.constraint(equalTo:remove.widthAnchor).isActive = true
+            for button in [pause,remove] {
+                button.isRowAction = true
+                button.heightAnchor.constraint(equalTo:button.widthAnchor).isActive = true
+            }
             let card = GlassCard(); card.translatesAutoresizingMaskIntoConstraints = false
             card.heightAnchor.constraint(equalToConstant:44).isActive = true
-            let columns: [NSView] = [icon,name,direction,trigger,shortcut,remove]
+            let columns: [NSView] = [icon,name,direction,trigger,shortcut,pause,remove]
             for (index,column) in columns.enumerated() {
                 column.translatesAutoresizingMaskIntoConstraints = false; card.addSubview(column)
                 NSLayoutConstraint.activate([
@@ -1556,11 +1588,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         recordingError = ""
         recorderButton?.isRecordingShortcut = false
         recorderButton = nil; recordingID = nil
+        refreshShortcutStates()
+        onRecordingChanged?(false); setStatus("")
+    }
+    // Reloading Carbon registrations can change conflicts on any row.
+    private func refreshShortcutStates() {
         for binding in store.bindings {
             if let button = shortcutButtons[binding.id] { updateShortcutButton(button,binding:binding) }
             updateBindingStatus(binding)
         }
-        onRecordingChanged?(false); setStatus("")
     }
     func windowDidBecomeKey(_ notification: Notification) { reloadGeneral() }
     func windowDidResignKey(_ notification: Notification) { closeOptions(); stopRecording() }

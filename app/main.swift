@@ -12,7 +12,8 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
     let hover = HoverController()
     let dockPresence = DockPresenceController()
     var hoverWindows: [UUID:HoverWindow] = [:]
-    var hoverDiscoveryTimer: Timer?
+    private var hoverDiscoveryTimer: Timer?
+    private var pendingDiscovery: Timer?
     private var displayFrames = NSScreen.screens.map(\.frame)
     private var startupRecoveryPending = true
     private var statusClickMonitor: Any?
@@ -45,7 +46,7 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
             self.toggler.setVisible(show,binding:binding,window:self.hoverWindows[id]?.identity)
         }
         toggler.onWindowState = { [weak self] snapshot in
-            guard let self,self.store.bindings.contains(where:{ $0.id == snapshot.id && $0.selectedEdge == snapshot.edge }) else { return }
+            guard let self,self.store.bindings.contains(where:{ !$0.isPaused && $0.id == snapshot.id && $0.selectedEdge == snapshot.edge }) else { return }
             self.hoverWindows[snapshot.id] = snapshot; self.hover.update(snapshot)
         }
         toggler.onWindowRemoved = { [weak self] id in
@@ -53,7 +54,17 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
         }
         toggler.onBindingStatus = { [weak self] id,message,kind in self?.mainWindow.setBindingStatus(id,message,kind) }
         toggler.onPermissionNeeded = { [weak self] in self?.openWindow(); self?.mainWindow.showPermissionNeeded() }
-        let discovery = Timer(timeInterval:0.75,repeats:true) { [weak self] _ in self?.refreshHoverTargets() }
+        let center = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.didLaunchApplicationNotification,NSWorkspace.didTerminateApplicationNotification,
+                     NSWorkspace.didHideApplicationNotification,NSWorkspace.didUnhideApplicationNotification,
+                     NSWorkspace.didActivateApplicationNotification,NSWorkspace.activeSpaceDidChangeNotification,
+                     NSWorkspace.didWakeNotification,NSWorkspace.screensDidWakeNotification] {
+            center.addObserver(self,selector:#selector(workspaceChanged(_:)),name:name,object:nil)
+        }
+        // A bound app may replace its window without activating or posting AX
+        // notifications. Keep a slow fallback for that and for permission changes.
+        let discovery = Timer(timeInterval:2,repeats:true) { [weak self] _ in self?.refreshHoverTargets() }
+        discovery.tolerance = 0.25
         RunLoop.main.add(discovery,forMode:.common); hoverDiscoveryTimer = discovery
         refreshHoverTargets()
         statusClickMonitor = NSEvent.addGlobalMonitorForEvents(matching:[.leftMouseDown,.leftMouseUp,.rightMouseDown]) { [weak self] in self?.handleStatusClick($0) }
@@ -75,6 +86,7 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
         mainWindow = MainWindowController(store:store,hotkeys:hotkeys,updates:updates)
         mainWindow.onPrepareChange = { [weak self] id,completion in self?.toggler.forget(id,completion:completion) }
         mainWindow.onBindingRemoved = { [weak self] id in self?.toggler.detach(id) }
+        mainWindow.onPauseChanged = { [weak self] binding in self?.toggler.pauseChanged(binding) }
         mainWindow.onBindingsChanged = { [weak self] in
             guard let self else { return }
             self.toggler.animationSettings = self.store.hoverSettings
@@ -124,7 +136,7 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
                 repeat { name.removeLast() } while width(name + "…") > 180
                 name += "…"
             }
-            return (binding:binding,name:name,shortcut:binding.shortcut?.title ?? L("仅悬停"))
+            return (binding:binding,name:name,shortcut:binding.isPaused ? L("已暂停") : binding.shortcut?.title ?? L("仅悬停"))
         }
         // Keep the entire row a native menu command. The shortcut is display text only.
         let style = NSMutableParagraphStyle()
@@ -132,7 +144,8 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
         style.tabStops = [NSTextTab(textAlignment:.right,location:trailing,options:[:])]
         for row in rows {
             let binding = row.binding
-            let entry = menu.addItem(withTitle:binding.name,action:#selector(openBinding(_:)),keyEquivalent:"")
+            let entry = menu.addItem(withTitle:binding.name,action:binding.isPaused ? nil : #selector(openBinding(_:)),keyEquivalent:"")
+            entry.isEnabled = !binding.isPaused
             entry.target = self
             entry.representedObject = binding.id
             entry.attributedTitle = NSAttributedString(string:row.name + "\t" + row.shortcut,attributes:[.font:font,.paragraphStyle:style])
@@ -148,7 +161,7 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
     }
     @objc private func openBinding(_ sender: NSMenuItem) {
         guard !terminationPending,let id = sender.representedObject as? UUID,
-              let binding = store.bindings.first(where:{ $0.id == id }) else { return }
+              let binding = store.bindings.first(where:{ $0.id == id }),!binding.isPaused else { return }
         toggler.revealFromMenu(binding)
     }
     func applicationDidChangeScreenParameters(_ notification: Notification) {
@@ -158,6 +171,16 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
         toggler.displaysChanged()
         hover.stop(); hoverWindows.removeAll()
         refreshHoverTargets()
+    }
+    @objc private func workspaceChanged(_ notification: Notification) {
+        if let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+           !store.bindings.contains(where:{ !$0.isPaused && $0.bundleID == app.bundleIdentifier }) { return }
+        guard !terminationPending,pendingDiscovery == nil else { return }
+        let timer = Timer(timeInterval:0.15,repeats:false) { [weak self] _ in
+            self?.pendingDiscovery = nil
+            self?.refreshHoverTargets()
+        }
+        pendingDiscovery = timer; RunLoop.main.add(timer,forMode:.common)
     }
     func refreshHoverTargets() {
         guard !terminationPending else { return }
@@ -194,7 +217,7 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
             return
         }
         statusClick = nil
-        guard event.type == .leftMouseDown,let binding = store.bindings.first(where:{ $0.bundleID == "com.tencent.xinWeChat" }),
+        guard event.type == .leftMouseDown,let binding = store.bindings.first(where:{ !$0.isPaused && $0.bundleID == "com.tencent.xinWeChat" }),
               binding.selectedEdge != .top,let state = hoverWindows[binding.id],state.hidden,let window = state.identity,
               let screenTop = NSScreen.screens.first?.frame.maxY,
               NSScreen.screens.contains(where:{ screen in
