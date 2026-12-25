@@ -1,65 +1,73 @@
-<h1 align="center">
-  <img src="app/Resources/AppIcon-1024.png" width="76" alt=""><br>
-  Peek
-</h1>
+<p align="center"><img src="app/Resources/AppIcon-1024.png" width="80" alt=""></p>
+
+<h1 align="center">Peek</h1>
 
 <p align="center">
-  <strong>Keep your favorite Mac windows at the edge of the screen.</strong><br>
-  Hover to bring a window back. Move away to hide it. Or use a keyboard shortcut to do both.
+  <strong>Keep Mac windows at the screen edge.</strong><br>
+  Hover to show a window. Move away to hide it.<br>
+  Or press a shortcut to show it and press again to hide it.
 </p>
 
 <p align="center">
-  <strong><a href="https://github.com/yinyu985/Peek/releases/latest">Download for macOS</a></strong> ·
-  <a href="https://github.com/yinyu985/Peek/issues">Report an issue</a><br>
+  <strong><a href="https://github.com/yinyu985/Peek/releases/latest">Download&nbsp;for&nbsp;macOS</a></strong> ·
+  <a href="#installation">Installation</a> ·
+  <a href="#everyday-use">Everyday&nbsp;use</a> ·
+  <a href="#customization">Customization</a> ·
+  <a href="https://the-peek.pages.dev/">Website</a> ·
+  <a href="https://github.com/yinyu985/Peek/issues">Feedback</a> ·
+  <a href="#support">Support</a><br>
   <a href="README.md">简体中文</a> / <a href="README.en.md">English</a>
 </p>
 
 <p align="center">
-  <img src="docs/images/peek.webp" width="720" alt="Demo in Chinese. Notes slides in from the right on hover, then from the left with a shortcut">
+  <a href="docs/images/peek-en.webp"><img src="docs/images/peek-en.webp" width="760" alt="Notes returns on hover, hides when the pointer moves away, then returns with a keyboard shortcut"></a><br>
+  <em>Hover or press a shortcut to bring a window back.</em>
 </p>
 
-## Check a source or jot down an idea without hunting for a window
+## Everyday use
 
-When you’re writing, you might need a figure from a website or a place to save a thought. Give each window a spot so you can find it quickly and get back to your draft.
+**Try it with Notes.** Open a Notes window. In Peek, go to **Apps → Add app** and select Notes.
 
-| App | Example |
-| --- | --- |
-| Safari | Hover on the right to check a source. Move back to your draft and Safari slips away. |
-| Notes | Press a shortcut to bring Notes in from the left. Press it again when you’re done. |
-| Reminders | Hover at the bottom to check off a task. Move away to tuck the list back under the screen. |
+Move the pointer into Notes, then out again. By default, the window tucks away, leaving a narrow strip at the edge of the screen. Hover over the strip to bring it back.
 
-Choose hover, a shortcut, or both for each app. You can also bring a window forward from Peek’s menu. Hover and shortcuts keep working when you close settings.
+Want a keyboard shortcut too? Set **Trigger** to **Both** and record a shortcut. Now you can bring Notes back with either the mouse or the keyboard.
 
-Click **Pause** next to the trash icon to show the app’s windows on the current desktop and turn off its shortcut and hover controls. Click **Resume** to use your saved settings again. With hover and auto-hide enabled, a window under the pointer stays open. Otherwise it hides after the usual delay, without a mouse movement.
+### Check a source or jot down an idea
+
+Keep your draft in the middle of the screen and give each of these windows a spot around it:
+
+- **Jot down an idea.** Press a shortcut to bring up Notes, write down your thought, then press it again to hide the window.
+- **Check a source.** Hover at the left edge to look up a figure in Safari. Move back to your draft and Safari slips away.
+- **Check off a task at the bottom.** Hover at the bottom edge to open Reminders. Check off a task and move away to hide the list.
 
 <p align="center">
-  <a href="docs/images/applications.png"><img src="docs/images/applications.png" width="600" alt="Example settings for Safari, Notes, and Reminders"></a><br>
-  <em>Example settings in Chinese. You start with an empty list and choose your own shortcuts.</em>
+  <a href="docs/images/applications-en.png"><img src="docs/images/applications-en.png" width="600" alt="Apps settings with Notes on the right set to Both, Safari on the left, and Reminders at the bottom"></a><br>
+  <em>In this example, hover at the right edge or press ⌃⌥N to bring back Notes. The list starts empty.</em>
 </p>
 
-## Share an edge between windows
+Hover and shortcuts keep working after you close Peek’s settings. You can also bring a window forward from Peek’s menu bar icon.
 
-Keep chat at the top right and Calendar at the bottom right. Hover near the top of the right edge and only chat appears. Even if the two windows overlap, a single hover brings up just one.
+### Share an edge between windows
 
-If you have a second display on the right, try keeping chat on the left edge of your main display. If the Dock is there too, Peek leaves the section along its icons free, even when the Dock is hidden. Hover over the window strip above or below the Dock to bring chat back.
+Keep chat at the top right and Calendar at the bottom right. Hover near the top of the right edge and only chat appears. Even if the windows overlap, a single hover brings up just one.
 
-## Make the windows feel right
+## Customization
 
-- **Keep your preferred size.** Widen Calendar and it stays that wide next time. Dragging it to the middle of the screen leaves your chosen edge in place.
-- **Set the timing.** Set separate show and hide durations. At zero seconds, Peek tries to snap windows into place on the left, right, and bottom edges. It may briefly disable the target app’s enhanced accessibility mode while writing a position, then immediately try to restore it. Peek skips this step when VoiceOver or Switch Control is on. Some apps may still animate.
-- **Switch desktops.** Peek can take you to the desktop that holds your window. Turn this off if you prefer to stay on your current desktop.
+### Make the windows feel right
 
-## Bring a window back from the top
+- **Opening windows by accident?** Increase **Show delay** in **Behavior**. To slow down the slide itself, adjust **Show duration** instead.
+- **Want to see more of a hidden window?** Increase **Visible strip**. It applies to the left, right, and bottom edges. Resize the window itself by dragging it as usual. Peek remembers its size.
+- **Prefer to stay on the current desktop?** Turn off **Allow desktop switching** in **General**. Peek won’t switch desktops to reach a window.
 
-The left, right, and bottom edges leave a thin strip of the window visible. You choose how much. The **top edge** can hide the window completely. Hover over its spot at the top or press a shortcut to bring it back.
+### Bring a window back from the top
 
-This experimental option is off by default. You can minimize a single window or hide all windows of the app together.
+To hide a window completely, turn on **Top edge (experimental)** in **General**. Then go back to **Apps** and set the app’s position to **Top**. This feature is off by default.
 
-<p align="center">
-  <a href="docs/images/behavior.png"><img src="docs/images/behavior.png" width="48%" alt="Default visible strip, hover delay, and animation durations"></a>
-  <a href="docs/images/general.png"><img src="docs/images/general.png" width="48%" alt="General settings with the experimental top edge enabled"></a><br>
-  <em>Default timing on the left and an example with the top edge enabled on the right. Shown in Chinese.</em>
-</p>
+Choose **Minimize window** for one window or **Hide application** for all windows in the app. Hover at the top edge above the window’s original position or press its shortcut to bring it back.
+
+| [Behavior · Defaults](docs/images/behavior-en.png) | [General · Top edge on](docs/images/general-en.png) |
+| :---: | :---: |
+| <a href="docs/images/behavior-en.png"><img src="docs/images/behavior-en.png" width="520" alt="Behavior settings with separate delays and durations for showing and hiding windows"></a> | <a href="docs/images/general-en.png"><img src="docs/images/general-en.png" width="520" alt="General settings with the experimental top edge enabled and Minimize window selected"></a> |
 
 ## Installation
 
@@ -67,6 +75,10 @@ Requires an **Apple silicon Mac running macOS 13 or later**.
 
 1. Download `Peek-VERSION-arm64-self-signed.dmg` from the [latest release](https://github.com/yinyu985/Peek/releases/latest).
 2. Open the DMG, drag `Peek.app` into **Applications**, and open it from there.
-3. When prompted, enable Peek in **System Settings → Privacy & Security → Accessibility** so it can move and focus windows. In Peek’s **General** tab, click **Grant Access** or **View** to return to that setting.
+3. When prompted, enable Peek in **System Settings → Privacy & Security → Accessibility** so it can move and focus windows. To return to this setting, click **Grant Access** or **View** in Peek’s **General** tab.
 
-This self-signed build hasn’t been notarized by Apple. If macOS blocks it, verify that the download came from the project’s release page. If you trust the file, go to **System Settings → Privacy & Security**, find Peek, and click **Open Anyway**.
+**If macOS blocks Peek:** This self-signed build hasn’t been notarized by Apple. First verify that the file came from the project’s release page. If you trust it, go to **System Settings → Privacy & Security**, find Peek, and click **Open Anyway**.
+
+## Support
+
+If Peek makes switching windows easier, you can [buy me a coffee on Ko-fi](https://ko-fi.com/yinyu985).

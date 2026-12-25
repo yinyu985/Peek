@@ -134,8 +134,7 @@ private final class ApplicationColumnHeader: NSView {
 private final class ApplicationNameField: NSTextField {
     override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsets(top:0,left:0,bottom:0,right:0) }
 }
-// A transparent button covers the icon, name and card margins. The controls
-// above it keep their own mouse and keyboard actions.
+// Clicking the card margins selects the issue. Keep row controls above it.
 private final class IssueBorder: NSButton {
     var isCurrent = false {
         didSet { if isCurrent != oldValue { needsDisplay = true } }
@@ -1227,7 +1226,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             let name = ApplicationNameField(labelWithString:binding.name)
             name.font = .systemFont(ofSize:13.5,weight:.medium)
             name.lineBreakMode = .byTruncatingTail; name.usesSingleLineMode = true; name.cell?.wraps = false
-            name.toolTip = binding.name; name.setAccessibilityLabel(binding.name); name.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
+            name.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
+            icon.setAccessibilityElement(false); name.setAccessibilityElement(false)
             let shortcut = ActionButton("") { [weak self] in self?.record(binding.id) }
             shortcutButtons[binding.id] = shortcut; shortcut.font = .monospacedSystemFont(ofSize:11,weight:.medium); shortcut.isChip = true
             updateShortcutButton(shortcut,binding:binding)
@@ -1245,7 +1245,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                     self.onBindingsChanged?()
                     self.refreshShortcutStates()
                     self.setStatus("")
-                } catch { self.setStatus(error.localizedDescription) }
+                } catch { self.setStatus(L("{0}：{1}",binding.name,error.localizedDescription)) }
             }
             let remove = ActionButton("") { [weak self] in self?.remove(binding.id) }
             remove.image = NSImage(systemSymbolName:"trash",accessibilityDescription:L("删除 {0}",binding.name))
@@ -1289,7 +1289,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             border.identifier = NSUserInterfaceItemIdentifier(binding.id.uuidString)
             border.translatesAutoresizingMaskIntoConstraints = false
             card.addSubview(border,positioned:.above,relativeTo:name)
+            // One accessible hit area for the existing icon and name, even on error rows.
+            let edit = ActionButton("") { [weak self] in self?.chooseApplication(replacing:binding.id) }
+            edit.toolTip = L("更换应用：{0}",binding.name); edit.setAccessibilityLabel(edit.toolTip)
+            edit.translatesAutoresizingMaskIntoConstraints = false
+            card.addSubview(edit,positioned:.above,relativeTo:border)
             NSLayoutConstraint.activate([
+                edit.leadingAnchor.constraint(equalTo:icon.leadingAnchor),edit.trailingAnchor.constraint(equalTo:name.trailingAnchor),
+                edit.centerYAnchor.constraint(equalTo:card.centerYAnchor),edit.heightAnchor.constraint(equalToConstant:Layout.bindingControlHeight),
                 border.leadingAnchor.constraint(equalTo:card.leadingAnchor),border.trailingAnchor.constraint(equalTo:card.trailingAnchor),
                 border.topAnchor.constraint(equalTo:card.topAnchor),border.bottomAnchor.constraint(equalTo:card.bottomAnchor)
             ])
@@ -1319,15 +1326,28 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         panel.treatsFilePackagesAsDirectories = false; panel.directoryURL = URL(fileURLWithPath:"/Applications",isDirectory:true)
         return panel
     }
-    @objc func addApplication() {
+    @objc func addApplication() { chooseApplication(replacing:nil) }
+    private func chooseApplication(replacing oldID: UUID?) {
         guard let window,window.attachedSheet == nil else { return }
         showApps(); setStatus("")
         let panel = Self.applicationPanel(); lastPanel = panel
+        if let oldID,let binding = store.bindings.first(where:{ $0.id == oldID }) {
+            panel.prompt = L("更换")
+            panel.message = L("更换应用：{0}",binding.name)
+        }
         panel.beginSheetModal(for:window) { [weak self] result in
             guard let self else { return }; self.lastPanel = nil
             guard result == .OK,let url = panel.url else { return }
             do {
-                let id = try self.store.add(url); self.reload()
+                let id: UUID
+                if let oldID {
+                    id = try self.store.replace(oldID,with:url)
+                    guard id != oldID else { return }
+                    self.detachBinding(oldID)
+                } else {
+                    id = try self.store.add(url)
+                    self.reload()
+                }
                 if let button = self.directionButtons[id] { window.makeFirstResponder(button) }
             }
             catch { self.setStatus(error.localizedDescription) }
@@ -1343,10 +1363,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         stopRecording(); closeOptions()
         do {
             try store.remove(id)
-            onBindingRemoved?(id)
-            bindingStatus.removeValue(forKey:id)
-            hotkeys.reload(store.bindings); reload()
+            detachBinding(id)
         } catch { setBindingStatus(id,error.localizedDescription,.error) }
+    }
+    private func detachBinding(_ id: UUID) {
+        onBindingRemoved?(id)
+        bindingStatus.removeValue(forKey:id)
+        hotkeys.reload(store.bindings); reload()
     }
     func setBindingStatus(_ id: UUID,_ message: String,_ kind: BindingStatusKind) {
         guard let binding = store.bindings.first(where:{$0.id == id}) else { return }
@@ -1534,7 +1557,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         button.title = binding.shortcut?.title ?? L("录制")
         button.setAccessibilityLabel(L("{0}：{1}",binding.name,binding.shortcut?.title ?? L("录制快捷键")))
         button.hasError = hotkeys.errors[binding.id] != nil
-        button.toolTip = hotkeys.errors[binding.id].map(Localization.refresh) ?? binding.shortcut?.title ?? L("录制快捷键")
+        if binding.isPaused,let shortcut = binding.shortcut {
+            button.toolTip = L("已暂停，未占用 {0}。点击可重新录制。",shortcut.title)
+        } else {
+            button.toolTip = hotkeys.errors[binding.id].map(Localization.refresh) ?? binding.shortcut?.title ?? L("录制快捷键")
+        }
         button.setAccessibilityHelp(button.toolTip); button.invalidateIntrinsicContentSize()
     }
     private func record(_ id: UUID,trigger: BindingTrigger? = nil) {
@@ -1568,7 +1595,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             }
             guard let shortcut = Shortcut.capture(event) else { self.setStatus(L("请同时按住 ⌘、⌥ 或 ⌃。")); return nil }
             do {
-                if self.store.bindings.contains(where:{$0.id != id && $0.shortcut?.matches(shortcut) == true}) { throw PeekError.message(L("这个快捷键已绑定到另一个应用。")) }
                 if let error = self.hotkeys.validate(shortcut) { throw PeekError.message(error) }
                 try self.store.setShortcut(shortcut,for:id,shortcutOnly:trigger.map { $0 == .keyboard })
                 self.finishRecording(id)

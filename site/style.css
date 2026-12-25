@@ -43,6 +43,9 @@ header { height: 82px; gap: 46px; font-size: 15px; font-weight: 500 }
 nav { gap: 36px; color: var(--muted) }
 .repo,.guide { gap: 7px }
 .repo svg:last-child,.guide svg { width: 1em }
+
+.lang { white-space: nowrap; }
+html[lang="en"] h1 { font-size: clamp(38px, 4.15vw, 72px); letter-spacing: -.05em; }
 .cover .wrap { width: min(1580px, 92%) }
 .hero {
   display: grid;
@@ -380,7 +383,7 @@ body:has(#viewer[open]) { overflow: hidden }
 }
 @media (max-width: 640px) {
   header { height: 62px; gap: 18px; font-size: 14px }
-  nav a:not([href="#install"]) { display: none }
+  nav a:not([href="#install"]):not(.lang) { display: none }
   .brand { font-size: 21px; gap: 7px }
   .brand img { width: 34px }
   .hero { padding-top: 42px; width: 94% }

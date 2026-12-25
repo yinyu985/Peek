@@ -9,7 +9,8 @@
 "最小化窗口" = "Minimize window";
 "收放配置无法读取，原始数据已保留。" = "Window behavior settings could not be read. The original data was kept.";
 "应用配置无法读取，原始数据已保留。" = "Application settings could not be read. The original data was kept.";
-"这个快捷键已绑定到另一个应用。" = "Another app already uses this shortcut.";
+"{0} 正在使用 {1}。请暂停该应用或改用其他快捷键。" = "{0} uses {1}. Pause that app or choose another shortcut.";
+"已暂停，未占用 {0}。点击可重新录制。" = "Paused. This app isn’t using {0}. Click to change the shortcut.";
 "找不到目标应用，请检查是否已安装。" = "The target app could not be found. Check that it is installed.";
 "应用打开超时，请稍后重试。" = "Opening the app timed out. Try again shortly.";
 "窗口拒绝恢复保存的尺寸，请稍后重试。" = "The window refused its saved size. Try again shortly.";
@@ -151,6 +152,9 @@
 "部分快捷键被占用，点击对应快捷键重新设置。" = "Some shortcuts are unavailable. Click each affected shortcut to change it.";
 "选择应用" = "Choose an application";
 "添加" = "Add";
+"更换" = "Replace";
+"更换应用：{0}" = "Replace app: {0}";
+"{0} 已在列表中，请直接编辑该条目。" = "{0} is already in the list. Edit its existing entry instead.";
 "窗口尚未恢复，暂时不能更改绑定。请稍后重试。" = "The window has not been restored, so this binding cannot be changed yet. Try again shortly.";
 "顶部收放已关闭。此绑定保留原位置，但不会自动收起。已收起的窗口仍可召回；可在下拉框选择其他位置，或到“通用”开启顶部收放。" = "Top edge hiding is off. This binding keeps its position but will not hide automatically. Hidden windows can still be restored. Choose another position, or enable top edge hiding in General.";
 "已选择" = "Selected";

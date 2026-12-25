@@ -271,20 +271,44 @@ final class BindingStore {
         if let existing = bindings.first(where:{$0.bundleID == item.bundleID}) { return existing.id }
         try save(bindings + [item]); output("binding_added",["binding":item.id.uuidString,"bundle":item.bundleID]); return item.id
     }
+    @discardableResult func replace(_ id: UUID, with url: URL) throws -> UUID {
+        var item = try AppBinding(url:url)
+        guard let index = bindings.firstIndex(where:{ $0.id == id }) else { return id }
+        let old = bindings[index]
+        guard old.bundleID != item.bundleID else { return id }
+        guard !bindings.contains(where:{ $0.bundleID == item.bundleID }) else {
+            throw PeekError.message(L("{0} 已在列表中，请直接编辑该条目。",item.name))
+        }
+        // Keep the row's settings but never transfer window identity or recovery records.
+        item.edge = old.edge; item.shortcut = old.shortcut; item.shortcutOnly = old.shortcutOnly
+        item.paused = old.paused
+        var next = bindings
+        next[index] = item
+        try save(next)
+        output("binding_replaced",["previous":id.uuidString,"binding":item.id.uuidString,"bundle":item.bundleID])
+        return item.id
+    }
+    private func checkShortcut(_ shortcut: Shortcut, for id: UUID) throws {
+        if let owner = bindings.first(where:{ !$0.isPaused && $0.id != id && $0.shortcut?.matches(shortcut) == true }) {
+            throw PeekError.message(L("{0} 正在使用 {1}。请暂停该应用或改用其他快捷键。",owner.name,shortcut.title))
+        }
+    }
     @discardableResult func togglePause(_ id: UUID) throws -> AppBinding? {
         var next = bindings
         guard let index = next.firstIndex(where:{ $0.id == id }) else { return nil }
+        if next[index].isPaused,let shortcut = next[index].shortcut { try checkShortcut(shortcut,for:id) }
         next[index].paused = next[index].isPaused ? nil : true
         try save(next)
         output("binding_pause_changed",["binding":id.uuidString,"paused":next[index].isPaused])
         return next[index]
     }
     func setShortcut(_ shortcut: Shortcut?, for id: UUID, shortcutOnly: Bool? = nil) throws {
-        if let shortcut,bindings.contains(where:{$0.id != id && $0.shortcut?.matches(shortcut) == true}) {
-            throw PeekError.message(L("这个快捷键已绑定到另一个应用。"))
-        }
         var next = bindings
         guard let index = next.firstIndex(where:{$0.id == id}) else { return }
+        // Switching trigger modes on a paused row doesn't reclaim its saved key.
+        if let shortcut,!next[index].isPaused || next[index].shortcut?.matches(shortcut) != true {
+            try checkShortcut(shortcut,for:id)
+        }
         next[index].shortcut = shortcut
         if shortcut == nil { next[index].shortcutOnly = nil }
         else if let shortcutOnly { next[index].shortcutOnly = shortcutOnly ? true : nil }
